@@ -162,140 +162,186 @@ METHOD_LEVELS <- c("GCV", "LOOCV", "RAND10", paste0("BLK_K", CFG$block_K),
 
 ## ---- 3. Fitting and the linear smoother ------------------------------------------
 fit_gam <- function(dat, method, nei = NULL, sp = NULL) {
-  t0  <- proc.time()[["elapsed"]]
-  mod <- gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat, method = method, sp = sp,
-             nei = as_mgcv_nei(nei), control = gam.control(ncv.threads = 1))
-  attr(mod, "time") <- proc.time()[["elapsed"]] - t0
-  mod
+  gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat,
+      method = method, sp = sp, nei = as_mgcv_nei(nei),
+      control = gam.control(ncv.threads = 1))
 }
 
-## m_hat(lambda) = H_lambda y with H_lambda = X (X'X + lambda S)^{-1} X'.
-## X and S depend only on x, so they are the same for every data set.
-smoother_parts <- function(mod) {
-  X  <- predict(mod, type = "lpmatrix")
-  sm <- mod$smooth[[1]]
-  S  <- matrix(0, ncol(X), ncol(X))
-  S[sm$first.para:sm$last.para, sm$first.para:sm$last.para] <- sm$S[[1]]
-  list(X = X, S = S, XtX = crossprod(X))
+# X and S from a fitted gam (they only depend on x, not on y or lambda)
+get_matrices <- function(mod) {
+  X <- predict(mod, type = "lpmatrix")
+  S <- matrix(0, ncol(X), ncol(X))
+  S[-1, -1] <- mod$smooth[[1]]$S[[1]]
+  list(X = X, S = S, XtX = t(X) %*% X)
 }
-hat_matrix  <- function(P, lambda) P$X %*% solve(P$XtX + lambda * P$S, t(P$X))
-fhat_lambda <- function(P, y, lambda) drop(P$X %*% solve(P$XtX + lambda * P$S, crossprod(P$X, y)))
 
-## Standard (Bayesian, independent-error) pointwise standard errors at lambda
+#fitted curve for a given lambda
+fhat_lambda <- function(P, y, lambda) {
+  A <- P$XtX + lambda * P$S
+  b <- t(P$X) %*% y
+  beta <- solve(A, b)
+  as.numeric(P$X %*% beta)
+}
+
+# H such that fhat = H y
+hat_matrix <- function(P, lambda) {
+  A <- P$XtX + lambda * P$S
+  P$X %*% solve(A, t(P$X))
+}
+
+# standard errors of the curve, assuming independent errors
 se_standard <- function(P, y, lambda) {
-  A   <- solve(P$XtX + lambda * P$S)
-  fit <- drop(P$X %*% A %*% crossprod(P$X, y))
-  edf <- sum(diag(A %*% P$XtX))
-  sig2 <- sum((y - fit)^2) / (CFG$n - edf)
-  list(fit = fit, se = sqrt(sig2 * rowSums((P$X %*% A) * P$X)), edf = edf)
+  A_inv <- solve(P$XtX + lambda * P$S)
+  fhat <- fhat_lambda(P, y, lambda)
+  
+  edf <- sum(diag(A_inv %*% P$XtX))
+  sigma2 <- sum((y - fhat)^2) / (length(y) - edf)
+  
+  V <- sigma2 * A_inv                        # covariance of beta
+  sqrt(diag(P$X %*% V %*% t(P$X)))
 }
 
-## Oracle lambda = argmin ISE(lambda): wide grid, then local refinement
+
+# best possible lambda for this data set (uses the true f)
 oracle <- function(P, dat, rho_ref) {
-  ise  <- function(rho) mean((fhat_lambda(P, dat$y, exp(rho)) - dat$f)^2)
-  grid <- seq(rho_ref - 12, rho_ref + 12, length.out = 97)
-  v    <- vapply(grid, ise, 0)
-  j    <- which.min(v)
-  o    <- optimize(ise, c(grid[max(1, j - 1)], grid[min(length(grid), j + 1)]))
-  list(lambda = exp(o$minimum), ise = o$objective, at_edge = j %in% c(1, length(grid)))
+  ise <- function(rho) {
+    fhat <- fhat_lambda(P, dat$y, exp(rho))
+    mean((fhat - dat$f)^2)
+  }
+  
+  # grid search on rho = log(lambda), then refine around the best point
+  grid <- seq(rho_ref - 12, rho_ref + 12, by = 0.25)
+  values <- sapply(grid, ise)
+  best <- which.min(values)
+  opt <- optimize(ise, c(grid[best] - 0.25, grid[best] + 0.25))
+  
+  list(lambda = exp(opt$minimum), ise = opt$objective,
+       at_edge = best == 1 || best == length(grid))
 }
 
-## NCV-auto: h estimated from the residuals of a pilot NCV fit. An AR(p) model (order
-## by AIC) is fitted to the residuals; h is the last lag before its autocorrelation
-## first drops below auto_thr in absolute value. The rule was fixed on 24 calibration
-## replicates (seeds 1001-1024, not used in the main study); pilots with h = 24 or 40,
-## or a second iteration, gave the same h within one or two lags.
+# choose h from the residuals of a pilot fit: last lag before the
+# autocorrelation of a fitted AR(p) falls below thr
 choose_h <- function(res, thr = CFG$auto_thr, hmax = CFG$auto_max) {
-  a <- ar(res - mean(res), aic = TRUE, order.max = 10, method = "yule-walker")
-  if (a$order == 0) return(0)
-  r <- ARMAacf(ar = a$ar, lag.max = hmax + 1)[-1]
-  k <- which(abs(r) < thr)
-  if (!length(k)) return(hmax)
-  min(k[1] - 1, hmax)
+  fit <- ar(res, order.max = 10)
+  if (fit$order == 0) return(0)
+  
+  rho <- ARMAacf(ar = fit$ar, lag.max = hmax + 1)[-1]   # remove lag 0
+  for (h in 0:hmax) {
+    if (abs(rho[h + 1]) < thr) return(h)
+  }
+  hmax
 }
 
 ## ---- 4. One replicate: every method on the same data set -----------------------------
+# one replicate: all methods on the same data set
 one_rep <- function(fun_id, scen_id, b) {
-  dat <- gen_data(fun_id, scen_id, b); n <- nrow(dat)
+  dat <- gen_data(fun_id, scen_id, b)
+  n <- nrow(dat)
   specs <- method_specs(n, b)
-  mods  <- list()
+  
+  # fit every method
+  mods <- list()
   for (nm in names(specs)) {
-    if (nm %in% names(SAME_AS)) { mods[[nm]] <- mods[[SAME_AS[[nm]]]]; next }
-    mods[[nm]] <- fit_gam(dat, specs[[nm]]$method, specs[[nm]]$nei)
+    if (nm %in% names(SAME_AS)) {
+      mods[[nm]] <- mods[[SAME_AS[[nm]]]]      # same folds as a previous method
+    } else {
+      mods[[nm]] <- fit_gam(dat, specs[[nm]]$method, specs[[nm]]$nei)
+    }
   }
-  ## NCV-auto: pilot = NCV with h = auto_pilot, already fitted
-  pil <- mods[[paste0("NCV_h", CFG$auto_pilot)]]
-  h_auto <- choose_h(dat$y - fitted(pil))
-  t0 <- proc.time()[["elapsed"]]
+  
+  # NCV-auto: h chosen from the residuals of a pilot NCV fit
+  pilot <- mods[[paste0("NCV_h", CFG$auto_pilot)]]
+  h_auto <- choose_h(dat$y - fitted(pilot))
   mods$NCV_auto <- fit_gam(dat, "NCV", nei_ncv(n, h_auto))
-  attr(mods$NCV_auto, "time") <- attr(pil, "time") + proc.time()[["elapsed"]] - t0
   specs$NCV_auto <- list(family = "NCV-auto", par = h_auto)
-
-  P   <- smoother_parts(mods$GCV)
+  
+  # oracle: same for all methods
+  P <- get_matrices(mods$GCV)
   orc <- oracle(P, dat, log(mods$GCV$sp[[1]]))
-  nei_se <- as_mgcv_nei(nei_ncv(n, CFG$se_h))
-
-  do.call(rbind, lapply(names(mods), function(nm) {
-    m   <- mods[[nm]]; lam <- m$sp[[1]]
-    own <- predict(m, se.fit = TRUE)                 # mgcv's own standard errors
-    std <- se_standard(P, dat$y, lam)                # independent-error standard errors
-    wd  <- predict(gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat, method = "NCV", sp = lam,
-                       nei = nei_se, control = gam.control(ncv.threads = 1)), se.fit = TRUE)
-    fh  <- as.numeric(own$fit)
-    cov <- function(se) mean(abs(dat$f - fh) <= 1.96 * se)
-    data.frame(fun = fun_id, scen = scen_id, rep = b, method = nm,
-               family = specs[[nm]]$family, par = specs[[nm]]$par,
-               lambda = lam, edf = sum(m$edf),
-               ise = mean((fh - dat$f)^2),
-               cov_own = cov(own$se.fit), cov_std = cov(std$se), cov_wood = cov(wd$se.fit),
-               se_own = mean(own$se.fit), se_std = mean(std$se), se_wood = mean(wd$se.fit),
-               time = attr(m, "time"),
-               lambda_or = orc$lambda, ise_or = orc$ise, or_edge = orc$at_edge,
-               stringsAsFactors = FALSE)
-  }))
+  
+  # share of points where the 95% interval contains the true curve
+  coverage <- function(fhat, se) mean(abs(dat$f - fhat) <= 1.96 * se)
+  
+  # one row per method
+  res <- NULL
+  for (nm in names(mods)) {
+    mod <- mods[[nm]]
+    lambda <- mod$sp[[1]]
+    pred <- predict(mod, se.fit = TRUE)
+    fhat <- as.numeric(pred$fit)
+    
+    # three standard errors for the same curve
+    se_own <- pred$se.fit                             # returned by mgcv
+    se_std <- se_standard(P, dat$y, lambda)           # independent errors
+    refit <- fit_gam(dat, "NCV", nei_ncv(n, CFG$se_h), sp = lambda)
+    se_wood <- predict(refit, se.fit = TRUE)$se.fit   # NCV covariance
+    
+    res <- rbind(res, data.frame(
+      fun = fun_id, scen = scen_id, rep = b, method = nm,
+      family = specs[[nm]]$family, par = specs[[nm]]$par,
+      lambda = lambda, edf = sum(mod$edf), ise = mean((fhat - dat$f)^2),
+      cov_own = coverage(fhat, se_own),
+      cov_std = coverage(fhat, se_std),
+      cov_wood = coverage(fhat, se_wood),
+      se_own = mean(se_own), se_std = mean(se_std), se_wood = mean(se_wood),
+      lambda_or = orc$lambda, ise_or = orc$ise, or_edge = orc$at_edge))
+  }
+  res
 }
 
+# a failed replicate gives a message and NULL, without stopping the others
 safe_rep <- function(b, fn, sc) {
   tryCatch(one_rep(fn, sc, b), error = function(e) {
-    message(sprintf("ERROR %s/%s/rep %d: %s", fn, sc, b, conditionMessage(e))); NULL
+    message("Error in ", fn, "/", sc, ", rep ", b, ": ", conditionMessage(e))
+    NULL
   })
 }
 
-## ---- 5. Monte Carlo engine (parallel, also works on Windows) ---------------------------
+# objects to copy to the workers
 EXPORTS <- c("CFG", "SCEN", "FUNS", "sigma_eta", "arma_filter", "gen_errors", "gen_data",
              "nei_from_lists", "nei_ncv", "nei_block", "nei_random", "NEI_FMT", "as_mgcv_nei",
-             "method_specs", "SAME_AS", "fit_gam", "smoother_parts", "fhat_lambda", "se_standard",
+             "method_specs", "SAME_AS", "fit_gam", "get_matrices", "fhat_lambda", "se_standard",
              "oracle", "choose_h", "one_rep", "safe_rep")
 
+# B replicates for each function and scenario, one .rds file each.
+# Existing files are skipped: delete them after changing B or the methods.
 run_study <- function(B = CFG$B, tag = "main", funs = names(FUNS), scens = names(SCEN)) {
-  dir <- file.path(CFG$out_dir, "sim"); dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-  todo <- expand.grid(sc = scens, fn = funs, stringsAsFactors = FALSE)
-  todo <- todo[!file.exists(file.path(dir, sprintf("%s_%s_%s.rds", tag, todo$fn, todo$sc))), ]
-  if (!nrow(todo)) return(invisible(load_results(tag)))
+  sim_dir <- file.path(CFG$out_dir, "sim")
+  dir.create(sim_dir, recursive = TRUE, showWarnings = FALSE)
+  
   cl <- makeCluster(CFG$n_cores)
-  on.exit(stopCluster(cl), add = TRUE)
-  clusterEvalQ(cl, { Sys.setenv(OPENBLAS_NUM_THREADS = "1"); suppressPackageStartupMessages(library(mgcv)) })
-  clusterExport(cl, EXPORTS, envir = globalenv())
-  for (j in seq_len(nrow(todo))) {
-    fn <- todo$fn[j]; sc <- todo$sc[j]
-    t0  <- Sys.time()
-    res <- parLapplyLB(cl, seq_len(B), safe_rep, fn = fn, sc = sc)
-    n_fail <- sum(vapply(res, is.null, TRUE))
-    if (n_fail > 0) warning(sprintf("%s/%s: %d failed replicates", fn, sc, n_fail), immediate. = TRUE)
-    saveRDS(do.call(rbind, res), file.path(dir, sprintf("%s_%s_%s.rds", tag, fn, sc)))
-    message(sprintf("%s / %-6s : %d replicates in %.0f s", fn, sc, B,
-                    as.numeric(difftime(Sys.time(), t0, units = "secs"))))
+  on.exit(stopCluster(cl))
+  clusterEvalQ(cl, {
+    Sys.setenv(OPENBLAS_NUM_THREADS = "1")
+    library(mgcv)
+  })
+  clusterExport(cl, EXPORTS)
+  
+  for (fn in funs) {
+    for (sc in scens) {
+      out_file <- file.path(sim_dir, paste0(tag, "_", fn, "_", sc, ".rds"))
+      if (file.exists(out_file)) next
+      
+      res <- parLapplyLB(cl, 1:B, safe_rep, fn = fn, sc = sc)
+      n_fail <- sum(sapply(res, is.null))
+      if (n_fail > 0) warning(fn, "/", sc, ": ", n_fail, " failed replicates", immediate. = TRUE)
+      
+      saveRDS(do.call(rbind, res), out_file)
+      message(fn, "/", sc, " done")
+    }
   }
-  invisible(load_results(tag))
+  load_results(tag)
 }
 
+# all results in one table
 load_results <- function(tag = "main") {
-  files <- list.files(file.path(CFG$out_dir, "sim"), pattern = sprintf("^%s_.*\\.rds$", tag), full.names = TRUE)
+  files <- list.files(file.path(CFG$out_dir, "sim"),
+                      pattern = paste0("^", tag, "_.*\\.rds$"), full.names = TRUE)
   res <- do.call(rbind, lapply(files, readRDS))
   res$ise_ratio <- res$ise / res$ise_or
-  res$dlog10    <- log10(res$lambda / res$lambda_or)
-  res$method    <- factor(res$method, levels = METHOD_LEVELS)
-  res$scen      <- factor(res$scen, levels = names(SCEN))
+  res$dlog10 <- log10(res$lambda / res$lambda_or)
+  res$method <- factor(res$method, levels = METHOD_LEVELS)
+  res$scen <- factor(res$scen, levels = names(SCEN))
   res
 }
 
@@ -516,30 +562,7 @@ local_minima <- function(ex, res) {
   do.call(rbind, out)
 }
 
-## ---- 8. Computing time ---------------------------------------------------------------------
-run_timing <- function(ns = c(150, 400, 1000, 2000), reps = 5) {
-  file <- file.path(CFG$out_dir, "timing.csv")
-  if (file.exists(file)) return(invisible(read.csv(file)))
-  med <- function(f) median(replicate(reps, system.time(f())[["elapsed"]]))
-  o <- do.call(rbind, lapply(ns, function(n) {
-    d <- gen_data("m1", "ar06", 1, n = n); m6 <- fit_gam(d, "NCV", nei_ncv(n, 6))
-    naive <- if (n <= 1000) system.time(for (i in 1:n) {
-      z <- max(1, i - 6):min(n, i + 6)
-      g <- gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = d[-z, ], sp = m6$sp)
-      predict(g, d[i, ])
-    })[["elapsed"]] else NA
-    data.frame(n = n,
-               GCV = med(function() fit_gam(d, "GCV.Cp")),
-               LOOCV = med(function() fit_gam(d, "NCV")),
-               Block_K10 = med(function() fit_gam(d, "NCV", nei_block(n, 10, 0))),
-               Buffered_h6 = med(function() fit_gam(d, "NCV", nei_block(n, 10, 6))),
-               NCV_h6 = med(function() fit_gam(d, "NCV", nei_ncv(n, 6))),
-               NCV_h24 = med(function() fit_gam(d, "NCV", nei_ncv(n, 24))),
-               naive_refit_one_lambda = naive)
-  }))
-  write.csv(o, file, row.names = FALSE)
-  invisible(o)
-}
+
 
 ## ---- 9. Summaries -------------------------------------------------------------------------
 mcse <- function(v) sd(v) / sqrt(length(v))
