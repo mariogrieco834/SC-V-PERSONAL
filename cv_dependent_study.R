@@ -198,7 +198,8 @@ se_standard <- function(P, y, lambda) {
   sigma2 <- sum((y - fhat)^2) / (length(y) - edf)
   
   V <- sigma2 * A_inv                        # covariance of beta
-  sqrt(diag(P$X %*% V %*% t(P$X)))
+  se <- sqrt(diag(P$X %*% V %*% t(P$X)))
+  list(fit = fhat, se = se, edf = edf)
 }
 
 
@@ -272,7 +273,7 @@ one_rep <- function(fun_id, scen_id, b) {
     
     # three standard errors for the same curve
     se_own <- pred$se.fit                             # returned by mgcv
-    se_std <- se_standard(P, dat$y, lambda)           # independent errors
+    se_std <- se_standard(P, dat$y, lambda)$se        # independent errors
     refit <- fit_gam(dat, "NCV", nei_ncv(n, CFG$se_h), sp = lambda)
     se_wood <- predict(refit, se.fit = TRUE)$se.fit   # NCV covariance
     
@@ -369,7 +370,7 @@ crit_exact <- function(P, y, nei, rho) vapply(rho, function(r) {
 
 detect_nei_format <- function() {
   dat <- gen_data("m1", "ar085", 1); nei <- nei_ncv(nrow(dat), 2)
-  P   <- smoother_parts(fit_gam(dat, "GCV.Cp"))
+  P   <- get_matrices(fit_gam(dat, "GCV.Cp"))
   rho <- seq(-2, 8, by = 0.1)
   target <- rho[which.min(crit_exact(P, dat$y, nei, rho))]
   for (fmt in c("new", "old")) {
@@ -398,7 +399,7 @@ sanity_checks <- function() {
                                      ok(abs(sum(gen_data("m1", sc, 1)$y) - ref[[sc]]) < 1e-4)))
 
   dat <- gen_data("m1", "ar085", 1); n <- nrow(dat)
-  m   <- fit_gam(dat, "GCV.Cp"); P <- smoother_parts(m)
+  m   <- fit_gam(dat, "GCV.Cp"); P <- get_matrices(m)
   cat("\n[3] Linear smoother reproduces gam\n")
   cat(sprintf("  max |H y - fitted| = %.1e -> %s\n", max(abs(fhat_lambda(P, dat$y, m$sp[[1]]) - fitted(m))),
               ok(max(abs(fhat_lambda(P, dat$y, m$sp[[1]]) - fitted(m))) < 1e-6)))
@@ -469,7 +470,7 @@ run_exact <- function(rho = seq(-6, 18, by = 0.1)) {
   if (file.exists(file)) return(invisible(readRDS(file)))
   n  <- CFG$n
   d1 <- gen_data("m1", "iid", 1)
-  P  <- smoother_parts(fit_gam(d1, "GCV.Cp")); x <- d1$x
+  P  <- get_matrices(fit_gam(d1, "GCV.Cp")); x <- d1$x
   M  <- sapply(FUNS, function(f) f(x))
   Sig <- lapply(names(SCEN), function(sc) CFG$sigma_eps^2 * toeplitz(acf_theory(sc, n - 1)))
   names(Sig) <- names(SCEN)
@@ -587,7 +588,7 @@ summarise_results <- function(res) {
                edf = mean(d$edf), cov_own = mean(d$cov_own), cov_std = mean(d$cov_std),
                cov_wood = mean(d$cov_wood), cov_mcse = max(mcse(d$cov_own), mcse(d$cov_wood)),
                se_own = mean(d$se_own), se_std = mean(d$se_std), se_wood = mean(d$se_wood),
-               rmse = sqrt(mean(d$ise)), time = median(d$time),
+               rmse = sqrt(mean(d$ise)),
                h_auto_med = if (d$family[1] == "NCV-auto") median(d$par) else NA)
   }))
   rownames(out) <- NULL
@@ -684,7 +685,7 @@ fig_example <- function(res, best, scens = c("iid", "ar06", "ar085"), fn = "m1")
 ## Fig. 3: exact criteria on one data set (rescaled to [0, 1]) against the ISE
 fig_criteria <- function(fn = "m1", sc = "ar085", b = 1) {
   library(ggplot2)
-  d <- gen_data(fn, sc, b); n <- nrow(d); P <- smoother_parts(fit_gam(d, "GCV.Cp"))
+  d <- gen_data(fn, sc, b); n <- nrow(d); P <- get_matrices(fit_gam(d, "GCV.Cp"))
   rho <- seq(-2.3, 16, by = 0.1); sp <- method_specs(n, b)
   ise <- vapply(rho, function(r) mean((fhat_lambda(P, d$y, exp(r)) - d$f)^2), 0)
   gcv <- vapply(rho, function(r) { H <- hat_matrix(P, exp(r)); n * sum((d$y - H %*% d$y)^2) / (n - sum(diag(H)))^2 }, 0)
@@ -847,21 +848,6 @@ fig_auto <- function(res, best) {
     theme_rep() + theme(axis.text.x = element_text(angle = 30, hjust = 1))
 }
 
-## Fig. 12: computing time against n
-fig_time <- function(tm) {
-  library(ggplot2)
-  L <- do.call(rbind, lapply(names(tm)[-1], function(m) data.frame(n = tm$n, t = tm[[m]], M = m)))
-  L <- L[is.finite(L$t), ]
-  lab <- c(GCV = "GCV", LOOCV = "LOOCV", Block_K10 = "Block b = 40", Buffered_h6 = "Buffered h = 6",
-           NCV_h6 = "NCV h = 6", NCV_h24 = "NCV h = 24", naive_refit_one_lambda = "NCV h = 6 by refitting (one lambda)")
-  col <- c("#3d3d3a", "#8a8983", "#257de0", "#f47230", "#00b894", "#008a17", "#ec4647")
-  L$M <- factor(lab[L$M], levels = lab)
-  ggplot(L, aes(n, t, colour = M)) + geom_line(linewidth = 0.6) + geom_point(size = 1.4) +
-    scale_x_log10(breaks = unique(tm$n)) + scale_y_log10() +
-    scale_colour_manual(values = setNames(col, lab), name = NULL) +
-    labs(x = "n (log scale)", y = "Seconds (log scale)") + theme_rep() + theme(legend.position = "right")
-}
-
 ## ---- 11. LaTeX tables -------------------------------------------------------------------------
 fmt_ci <- function(c, lo, hi) { z <- function(v) { v <- round(v); v[v == 0] <- 0; v }
   sprintf("$%+.0f$ {\\scriptsize[%+.0f, %+.0f]}", z(c), z(lo), z(hi)) }
@@ -925,7 +911,6 @@ make_tables <- function(summ, best, lm) {
 RUN_CHECKS  <- TRUE
 RUN_MAIN    <- TRUE     # about 2 hours on 2 cores (B = 200, 9 processes x 2 functions)
 RUN_EXACT   <- TRUE     # exact criteria on a grid: about 15 minutes
-RUN_TIMING  <- TRUE
 RUN_REPORT  <- TRUE     # summaries, tables and figures
 
 if (sys.nframe() == 0L) {
@@ -935,7 +920,6 @@ if (sys.nframe() == 0L) {
   if (RUN_CHECKS) sanity_checks()
   if (RUN_MAIN)   run_study(B = CFG$B, tag = "main")
   if (RUN_EXACT)  run_exact()
-  if (RUN_TIMING) run_timing()
   if (RUN_REPORT) {
     library(ggplot2)
     res  <- load_results("main")
@@ -947,7 +931,6 @@ if (sys.nframe() == 0L) {
     write.csv(off, file.path(CFG$out_dir, "theory_offsets.csv"), row.names = FALSE)
     lm  <- local_minima(ex, res)
     write.csv(lm, file.path(CFG$out_dir, "local_minima.csv"), row.names = FALSE)
-    tm  <- run_timing()
     make_tables(summ, best, lm)
     save_fig("fig01_acf", fig_acf(), h = 3.6)
     save_fig("fig02_example", fig_example(res, best), h = 2.6)
@@ -960,6 +943,5 @@ if (sys.nframe() == 0L) {
     save_fig("fig09_theory", fig_theory(off, summ), h = 3.6)
     save_fig("fig10_coverage", fig_coverage(summ, best), h = 5)
     save_fig("fig11_auto", fig_auto(res, best), h = 2.8)
-    save_fig("fig12_time", fig_time(tm), w = 6.3, h = 2.6)
   }
 }
