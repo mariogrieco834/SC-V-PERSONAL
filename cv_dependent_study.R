@@ -14,32 +14,36 @@
 ## Software used for the reported results: R 4.3.3, mgcv 1.9-1.
 ## =============================================================================
 
-suppressPackageStartupMessages({
-  library(mgcv)
-  library(parallel)
-})
+library(mgcv)
+library(parallel)
 
 ## ---- 0. Configuration --------------------------------------------------------
 CFG <- list(
-  n         = 400,
-  B         = 200,
-  k_basis   = 40,
-  sigma_eps = 0.6,                         # marginal sd of the errors, same in all scenarios
+  n         = 400,                         # number of observation
+  B         = 200,                         # montecarlo iteration
+  k_basis   = 40,                          # number of splines
+  sigma_eps = 0.6,                         # sd of the errors
   burn      = 500,                         # burn-in of the ARMA recursion
+  
+  #settings for CV
   block_K   = c(40, 20, 10, 5, 4),         # Block CV: number of contiguous folds (block size n/K)
-  buf_K     = 10,                          # Buffered CV: 10 blocks of 40 points ...
-  buf_h     = c(0, 2, 6, 12, 24, 40),      # ... plus h removed points on each side
+  buf_K     = 10,                          # Buffered CV: 10 blocks of 40 points 
+  buf_h     = c(2, 6, 12, 24, 40),         #plus h removed points on each side (h = 0 is BLK_K10)
   ncv_h     = c(1, 2, 6, 12, 24, 40),      # NCV: predict i, remove {i-h, ..., i+h}
+
+  #questa parte non ho capito a cosa serve in NCV
   auto_pilot = 12,                         # NCV-auto: pilot neighbourhood
   auto_thr  = 0.05,                        # NCV-auto: h = last lag with |acf| >= thr
   auto_max  = 40,
   se_h      = 24,                          # neighbourhood of the dependence-aware covariance
+  
+  
   out_dir   = "results",
   fig_dir   = "figs",
-  n_cores   = max(1, parallel::detectCores() - 1)
+  n_cores   = max(1, parallel::detectCores() - 1) #parallelization for montecarlo excecution
 )
 
-## Error processes: ARMA(ar, ma), marginal sd sigma_eps
+## Error Scenarios
 SCEN <- list(
   iid    = list(label = "i.i.d.",          ar = numeric(0),   ma = numeric(0)),
   ar03   = list(label = "AR(1), 0.3",      ar = 0.3,          ma = numeric(0)),
@@ -58,38 +62,49 @@ FUNS <- list(
 )
 
 ## ---- 1. Data generation ---------------------------------------------------------
-## Innovation sd such that Var(eps_t) = sigma_eps^2 (general ARMA formula)
+
+## Rescaling for ARMA errors
 sigma_eta <- function(ar, ma, sigma_eps) {
-  if (length(ar) + length(ma) == 0) return(sigma_eps)
+  if (length(ar) + length(ma) == 0) return(sigma_eps) #iid scenario
   psi <- ARMAtoMA(ar = ar, ma = ma, lag.max = 1000)
   sigma_eps / sqrt(1 + sum(psi^2))
 }
 
-## eps_t = sum_j phi_j eps_{t-j} + z_t + sum_j theta_j z_{t-j}   (arima.sim convention)
+# Construction of errors
 arma_filter <- function(z, ar, ma) {
-  e <- z
-  if (length(ma)) e <- stats::filter(e, c(1, ma), method = "convolution", sides = 1)
-  e[is.na(e)] <- 0                          # first q values only, removed by the burn-in
-  if (length(ar)) e <- stats::filter(e, ar, method = "recursive")
-  as.numeric(e)
+  p <- length(ar); q <- length(ma)
+  u <- z
+  #if error is MA
+  if (q > 0) {
+    u[1:q] <- 0
+    for (t in (q + 1):length(z)) u[t] <- z[t] + sum(ma * z[(t - 1):(t - q)])
+  }
+  if (p == 0) return(u)
+  e <- numeric(length(z))
+  #if error is AR
+  for (t in seq_along(z)) {
+    k <- min(p, t - 1)
+    e[t] <- u[t] + if (k > 0) sum(ar[1:k] * e[(t - 1):(t - k)]) else 0
+  }
+  e
 }
 
+#Error generation*correction for sd
 gen_errors <- function(n, scen_id, z, sigma_eps = CFG$sigma_eps, burn = CFG$burn) {
   sc <- SCEN[[scen_id]]
   e  <- arma_filter(z, sc$ar, sc$ma) * sigma_eta(sc$ar, sc$ma, sigma_eps)
   e[(burn + 1):(burn + n)]
 }
 
-## Seed = replicate b: the same innovations z for every process, function and method
-## (common random numbers), so all comparisons are paired.
+## Data generation. All scenarios use the same seed, so that different methods can be compared
 gen_data <- function(fun_id, scen_id, b, n = CFG$n) {
   set.seed(b)
   z <- rnorm(n + CFG$burn)
-  x <- (seq_len(n) - 1) / (n - 1)
+  x <- seq(0, 1, length.out = n)
   f <- FUNS[[fun_id]](x)
   data.frame(x = x, f = f, y = f + gen_errors(n, scen_id, z))
 }
-
+##BOH io questa non la metterei
 ## Theoretical autocorrelation of each process (lag 0..L)
 acf_theory <- function(scen_id, L) {
   sc <- SCEN[[scen_id]]
@@ -98,27 +113,48 @@ acf_theory <- function(scen_id, L) {
 }
 
 ## ---- 2. Cross-validation schemes as neighbourhood structures ----------------------
-## Every scheme is a list of pairs (d_k, a_k): the points d_k are predicted from a fit
-## that omits the set a_k (d_k is a subset of a_k). mgcv minimises
-##   V = (1/n) sum_k sum_{i in d_k} (y_i - m_hat^{-a_k}(x_i))^2   with method = "NCV".
-## Fields: d (predicted), md (end of each d_k), a (omitted), ma (end of each a_k).
+## Every scheme is represented as a list of (a_k and d_k) for every fold k
+## a_k: points to be excluded from the fit
+## d_k: points to be validated 
+
+# Unpack list of a_k and d_k into a single list of excluded and included for fit and validation
+# ma and md contain ending indices for blocks
 nei_from_lists <- function(d_list, a_list)
   list(d = unlist(d_list, use.names = FALSE), md = cumsum(lengths(d_list)),
        a = unlist(a_list, use.names = FALSE), ma = cumsum(lengths(a_list)))
 
-## Point-wise NCV: predict i from a fit without {i-h, ..., i+h} (truncated at the ends)
+## Point-wise NCV: predict i from a fit without {i-h, ..., i+h}
+## Directly from the mgcv NCV documentation (nei.cor)
 nei_ncv <- function(n, h) {
-  if (h == 0) return(NULL)                  # NULL = leave-one-out in mgcv
-  nei_from_lists(as.list(seq_len(n)), lapply(seq_len(n), function(i) max(1, i - h):min(n, i + h)))
+  if (h == 0) return(NULL)
+  nei <- list(md = 1:n, d = 1:n)
+  nei$ma <- cumsum(c((h + 1):(2 * h + 1), rep(2 * h + 1, n - 2 * h - 2), (2 * h + 1):(h + 1)))
+  a0 <- rep(0, 0)
+  for (i in 1:h) a0 <- c(a0, 1:(h + i))
+  a1 <- n - a0[length(a0):1] + 1
+  nei$a <- c(a0, 1:(2 * h + 1) + rep(0:(n - 2 * h - 1), each = 2 * h + 1), a1)
+  nei
 }
 
 ## Contiguous blocks: predict block k from a fit without the block and h points on each side.
 ## h = 0 is Block CV with K folds; K = 10 and h > 0 is Buffered CV.
+## Same implementation as make_nei_kfold in NCV documentation
 nei_block <- function(n, K, h = 0) {
-  folds  <- cut(seq_len(n), breaks = K, labels = FALSE)
-  d_list <- split(seq_len(n), folds)
-  a_list <- lapply(d_list, function(v) max(1, min(v) - h):min(n, max(v) + h))
-  nei_from_lists(d_list, a_list)
+  folds <- cut(1:n, breaks = K, labels = FALSE)
+  d_list <- vector("list", K)
+  a_list <- vector("list", K)
+  for (k in 1:K) {
+    val_idx <- which(folds == k)
+    drop_idx <- max(1, min(val_idx) - h):min(n, max(val_idx) + h)
+    d_list[[k]] <- val_idx
+    a_list[[k]] <- drop_idx
+  }
+  list(
+    d  = unlist(d_list),
+    md = cumsum(lengths(d_list)),
+    a  = unlist(a_list),
+    ma = cumsum(lengths(a_list))
+  )
 }
 
 ## Random 10-fold CV (folds drawn independently of the replicate's data seed)
@@ -129,18 +165,8 @@ nei_random <- function(n, K, b) {
   nei_from_lists(d_list, d_list)
 }
 
+#da eliminare
 nei_loo <- function(n) nei_from_lists(as.list(seq_len(n)), as.list(seq_len(n)))
-
-## The fields of nei are named a/ma/d/md or k/m/i/mi depending on the mgcv version.
-## With the wrong names gam() gives NO error: it ignores nei and performs LOOCV.
-## detect_nei_format() (section 6) finds the right names by checking that mgcv
-## reproduces the exact NCV criterion.
-NEI_FMT <- "new"
-as_mgcv_nei <- function(nei, fmt = NEI_FMT) {
-  if (is.null(nei)) return(NULL)
-  if (fmt == "new") nei[c("a", "ma", "d", "md")]
-  else list(k = nei$a, m = nei$ma, i = nei$d, mi = nei$md)
-}
 
 ## Method table: name, family, parameter, mgcv method, neighbourhood builder
 method_specs <- function(n, b) {
@@ -154,16 +180,13 @@ method_specs <- function(n, b) {
   for (h in CFG$ncv_h)   add(paste0("NCV_h", h), "NCV", h, "NCV", nei_ncv(n, h))
   sp
 }
-## Block CV with K = 10 and Buffered CV with h = 0 are the same criterion: fitted once.
-SAME_AS <- c(BUF_h0 = "BLK_K10")
-
 METHOD_LEVELS <- c("GCV", "LOOCV", "RAND10", paste0("BLK_K", CFG$block_K),
                    paste0("BUF_h", CFG$buf_h), paste0("NCV_h", CFG$ncv_h), "NCV_auto")
 
 ## ---- 3. Fitting and the linear smoother ------------------------------------------
 fit_gam <- function(dat, method, nei = NULL, sp = NULL) {
   gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat,
-      method = method, sp = sp, nei = as_mgcv_nei(nei),
+      method = method, sp = sp, nei = nei,
       control = gam.control(ncv.threads = 1))
 }
 
@@ -243,11 +266,7 @@ one_rep <- function(fun_id, scen_id, b) {
   # fit every method
   mods <- list()
   for (nm in names(specs)) {
-    if (nm %in% names(SAME_AS)) {
-      mods[[nm]] <- mods[[SAME_AS[[nm]]]]      # same folds as a previous method
-    } else {
-      mods[[nm]] <- fit_gam(dat, specs[[nm]]$method, specs[[nm]]$nei)
-    }
+    mods[[nm]] <- fit_gam(dat, specs[[nm]]$method, specs[[nm]]$nei)
   }
   
   # NCV-auto: h chosen from the residuals of a pilot NCV fit
@@ -300,8 +319,8 @@ safe_rep <- function(b, fn, sc) {
 
 # objects to copy to the workers
 EXPORTS <- c("CFG", "SCEN", "FUNS", "sigma_eta", "arma_filter", "gen_errors", "gen_data",
-             "nei_from_lists", "nei_ncv", "nei_block", "nei_random", "NEI_FMT", "as_mgcv_nei",
-             "method_specs", "SAME_AS", "fit_gam", "get_matrices", "fhat_lambda", "se_standard",
+             "nei_from_lists", "nei_ncv", "nei_block", "nei_random",
+             "method_specs", "fit_gam", "get_matrices", "fhat_lambda", "se_standard",
              "oracle", "choose_h", "one_rep", "safe_rep")
 
 # B replicates for each function and scenario, one .rds file each.
@@ -368,68 +387,6 @@ G_matrix <- function(H, nei) {
 crit_exact <- function(P, y, nei, rho) vapply(rho, function(r) {
   e <- G_matrix(hat_matrix(P, exp(r)), nei) %*% y; mean(e^2) }, 0)
 
-detect_nei_format <- function() {
-  dat <- gen_data("m1", "ar085", 1); nei <- nei_ncv(nrow(dat), 2)
-  P   <- get_matrices(fit_gam(dat, "GCV.Cp"))
-  rho <- seq(-2, 8, by = 0.1)
-  target <- rho[which.min(crit_exact(P, dat$y, nei, rho))]
-  for (fmt in c("new", "old")) {
-    sp <- tryCatch(gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat, method = "NCV",
-                       nei = as_mgcv_nei(nei, fmt))$sp[[1]], error = function(e) NA_real_)
-    if (is.finite(sp) && abs(log(sp) - target) < 0.15) return(fmt)
-  }
-  stop("mgcv does not reproduce the exact NCV criterion: check the nei fields in ?NCV")
-}
-
-sanity_checks <- function() {
-  ok <- function(x) if (isTRUE(x)) "OK" else "FAILED"
-  cat("\n[1] Marginal sd and autocorrelation (series of length 1e5)\n")
-  set.seed(123); z <- rnorm(1e5 + CFG$burn)
-  for (sc in names(SCEN)) {
-    e   <- gen_errors(1e5, sc, z); th <- acf_theory(sc, 3)[1:4]
-    emp <- acf(e, lag.max = 3, plot = FALSE)$acf[, 1, 1]
-    cat(sprintf("  %-7s sd = %.3f | rho(1..3) emp %s  theory %s -> %s\n", sc, sd(e),
-                paste(sprintf("%5.2f", emp[2:4]), collapse = " "), paste(sprintf("%5.2f", th[2:4]), collapse = " "),
-                ok(abs(sd(e) - CFG$sigma_eps) < 0.02 && all(abs(emp - th) < 0.03))))
-  }
-  cat("\n[2] Data fingerprint: sum(y), m1, replicate 1 (same as the Buffered and NCV studies)\n")
-  ref <- c(iid = 52.908512, ar03 = 47.871113, ar06 = 39.346623, ar085 = 19.893418,
-           arm05 = 59.256600, ma1 = 47.089965, ma6 = 35.513863)
-  for (sc in names(ref)) cat(sprintf("  %-7s %.6f -> %s\n", sc, sum(gen_data("m1", sc, 1)$y),
-                                     ok(abs(sum(gen_data("m1", sc, 1)$y) - ref[[sc]]) < 1e-4)))
-
-  dat <- gen_data("m1", "ar085", 1); n <- nrow(dat)
-  m   <- fit_gam(dat, "GCV.Cp"); P <- get_matrices(m)
-  cat("\n[3] Linear smoother reproduces gam\n")
-  cat(sprintf("  max |H y - fitted| = %.1e -> %s\n", max(abs(fhat_lambda(P, dat$y, m$sp[[1]]) - fitted(m))),
-              ok(max(abs(fhat_lambda(P, dat$y, m$sp[[1]]) - fitted(m))) < 1e-6)))
-  cat("\n[4] Baselines on m1, AR(0.85), replicate 1 (expected GCV 1.6890, LOOCV 1.6535)\n")
-  s_loo <- fit_gam(dat, "NCV")$sp[[1]]
-  cat(sprintf("  GCV %.4f, LOOCV %.4f -> %s\n", m$sp[[1]], s_loo,
-              ok(abs(m$sp[[1]] - 1.6890) < 1e-3 && abs(s_loo - 1.6535) < 1e-3)))
-  cat("\n[5] Equivalences: explicit leave-one-out = default NCV; Buffered h=0 = Block K=10\n")
-  s1 <- fit_gam(dat, "NCV", nei_loo(n))$sp[[1]]
-  b1 <- fit_gam(dat, "NCV", nei_block(n, 10, 0))$sp[[1]]
-  cat(sprintf("  LOO %.4f vs %.4f -> %s;  block neighbourhood differs from LOO -> %s\n", s1, s_loo,
-              ok(abs(log(s1 / s_loo)) < 1e-3), ok(abs(log(b1 / s_loo)) > 0.05)))
-  cat("\n[6] mgcv's lambda is a local minimum of the exact criterion\n")
-  rho <- seq(-4, 14, by = 0.1)
-  for (nm in c("BLK_K10", "BUF_h6", "NCV_h6", "NCV_h24")) {
-    sp  <- method_specs(n, 1)[[nm]]
-    v   <- crit_exact(P, dat$y, sp$nei, rho)
-    s   <- log(fit_gam(dat, "NCV", sp$nei)$sp[[1]])
-    loc <- rho[which(diff(sign(diff(v))) == 2) + 1]
-    cat(sprintf("  %-8s log sp mgcv = %5.2f | local minima %s -> %s\n", nm, s,
-                paste(sprintf("%.2f", loc), collapse = ", "), ok(any(abs(loc - s) < 0.15))))
-  }
-  cat("\n[7] Standard errors: own = standard for a block scheme (mgcv uses the independent-error covariance)\n")
-  mb  <- fit_gam(dat, "NCV", nei_block(n, 10, 0))
-  st  <- se_standard(P, dat$y, mb$sp[[1]])
-  cat(sprintf("  max rel diff = %.1e -> %s\n", max(abs(predict(mb, se.fit = TRUE)$se.fit / st$se - 1)),
-              ok(max(abs(predict(mb, se.fit = TRUE)$se.fit / st$se - 1)) < 1e-3)))
-  invisible(TRUE)
-}
-
 ## ---- 7. Exact computations on a grid of lambda (no Monte Carlo noise) ------------------
 ## Every criterion except GCV is V(lambda) = |G_lambda y|^2 / n. Because X and S are the
 ## same for all data sets, G_lambda is computed once per lambda and applied to all
@@ -438,7 +395,7 @@ sanity_checks <- function() {
 ##function, and the expected ISE (MASE) = (|m - H m|^2 + tr(H Sigma H)) / n;
 ##(b) the exact criterion curve of every simulated data set, to check whether mgcv
 ##found the global minimum.
-EXACT_METHODS <- c("LOOCV", paste0("BLK_K", CFG$block_K), paste0("BUF_h", CFG$buf_h[-1]),
+EXACT_METHODS <- c("LOOCV", paste0("BLK_K", CFG$block_K), paste0("BUF_h", CFG$buf_h),
                    paste0("NCV_h", CFG$ncv_h))
 
 ## points that are not affected by the boundary: the two outer blocks for block schemes,
@@ -790,7 +747,7 @@ fig_criteria <- function(fn = "m1", sc = "ar085", b = 1) {
               "NCV h = 6" = crit_exact(P, d$y, sp$NCV_h6$nei, rho),
               "NCV h = 24" = crit_exact(P, d$y, sp$NCV_h24$nei, rho))
   df <- do.call(rbind, lapply(names(cur), function(nm) { v <- cur[[nm]]
-    v <- log(v); data.frame(curve = nm, l = rho / log(10), v = (v - min(v)) / (max(v) - min(v))) }))
+  v <- log(v); data.frame(curve = nm, l = rho / log(10), v = (v - min(v)) / (max(v) - min(v))) }))
   df$curve <- factor(df$curve, levels = names(cur))
   mins <- do.call(rbind, lapply(split(df, df$curve), function(q) q[which.min(q$v), ]))
   cols <- c("ISE (truth)" = INK, "GCV" = "#8a8983", "Block b = 40" = "#257de0", "Buffered h = 6" = "#f47230",
@@ -1037,16 +994,13 @@ make_tables <- function(summ, best, minima) {
 }
 
 ## ---- 12. Execution ------------------------------------------------------------------------------
-RUN_CHECKS  <- TRUE
 RUN_MAIN    <- TRUE     # about 2 hours on 2 cores (B = 200, 9 processes x 2 functions)
 RUN_EXACT   <- TRUE     # exact criteria on a grid: about 15 minutes
 RUN_REPORT  <- TRUE     # summaries, tables and figures
 
 if (sys.nframe() == 0L) {
-  NEI_FMT <- detect_nei_format()
-  cat(sprintf("R %s, mgcv %s, nei format: %s\n", getRversion(), packageVersion("mgcv"), NEI_FMT))
+  cat(sprintf("R %s, mgcv %s\n", getRversion(), packageVersion("mgcv")))
   dir.create(CFG$out_dir, showWarnings = FALSE)
-  if (RUN_CHECKS) sanity_checks()
   if (RUN_MAIN)   run_study(B = CFG$B, tag = "main")
   if (RUN_EXACT)  run_exact()
   if (RUN_REPORT) {
