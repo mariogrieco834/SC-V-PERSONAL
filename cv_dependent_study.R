@@ -434,19 +434,14 @@ sanity_checks <- function() {
 ## Every criterion except GCV is V(lambda) = |G_lambda y|^2 / n. Because X and S are the
 ## same for all data sets, G_lambda is computed once per lambda and applied to all
 ## 3600 data sets at once. This gives
-##   (a) the expected criterion E V = (|G m|^2 + tr(G Sigma G')) / n for each process and
-##       function, and the expected ISE (MASE) = (|m - H m|^2 + tr(H Sigma H)) / n;
-##   (b) the exact criterion curve of every simulated data set, to check whether mgcv
-##       found the global minimum.
+##(a) the expected criterion E V = (|G m|^2 + tr(G Sigma G')) / n for each process and
+##function, and the expected ISE (MASE) = (|m - H m|^2 + tr(H Sigma H)) / n;
+##(b) the exact criterion curve of every simulated data set, to check whether mgcv
+##found the global minimum.
 EXACT_METHODS <- c("LOOCV", paste0("BLK_K", CFG$block_K), paste0("BUF_h", CFG$buf_h[-1]),
                    paste0("NCV_h", CFG$ncv_h))
 
-exact_nei <- function(n) {
-  sp <- method_specs(n, 1)
-  lapply(setNames(EXACT_METHODS, EXACT_METHODS), function(nm) sp[[nm]]$nei)
-}
-
-## Points that are NOT affected by the boundary: the two outer blocks for block schemes,
+## points that are not affected by the boundary: the two outer blocks for block schemes,
 ## the first and last h points for the point-wise scheme
 interior_points <- function(nm, n) {
   sp <- method_specs(n, 1)[[nm]]
@@ -459,59 +454,99 @@ interior_points <- function(nm, n) {
   seq_len(n)
 }
 
+# y and true curve of every simulated data set, one row per data set
 all_data_matrix <- function() {
-  key <- expand.grid(rep = seq_len(CFG$B), scen = names(SCEN), fun = names(FUNS), stringsAsFactors = FALSE)
-  D <- lapply(seq_len(nrow(key)), function(j) gen_data(key$fun[j], key$scen[j], key$rep[j]))
-  list(key = key, Y = t(sapply(D, `[[`, "y")), F = t(sapply(D, `[[`, "f")))
+  key <- expand.grid(rep = 1:CFG$B, scen = names(SCEN), fun = names(FUNS), stringsAsFactors = FALSE)
+  Y <- matrix(NA, nrow(key), CFG$n)
+  Ftrue <- matrix(NA, nrow(key), CFG$n)
+  for (j in 1:nrow(key)) {
+    dat <- gen_data(key$fun[j], key$scen[j], key$rep[j])
+    Y[j, ] <-dat$y
+    Ftrue[j, ] <-dat$f
+  }
+  list(key = key, Y = Y, Ftrue = Ftrue)
 }
 
+# expected ISE (MASE) and expected criteria for one lambda
+# G_list: matrix G of every CV scheme, M: true curves, Sigma: error covariances,
+# interior: points away from the boundary for every scheme
+expected_values <- function(rho, H, G_list, M, Sigma, interior) {
+  n <- nrow(H)
+  IH <- diag(n) - H
+  out <- NULL
+  for (sc in names(SCEN)) {
+    # variance terms: tr(A Sigma A') = sum((A Sigma) * A)
+    var_fit <- sum((H %*% Sigma[[sc]]) * H)
+    var_res <- sum((IH %*% Sigma[[sc]]) * IH)
+    for (fn in names(FUNS)) {
+      bias2 <- sum((IH %*% M[, fn])^2)
+      mase <- (bias2 + var_fit) / n
+      gcv <- n * (bias2 + var_res) / (n - sum(diag(H)))^2
+      out <- rbind(out, data.frame(rho = rho, scen = sc, fun = fn, method = c("MASE", "GCV"),
+                                   crit = c(mase, gcv), crit_int = NA, bias_edge = NA))
+    }
+    
+    for (nm in names(G_list)) {
+      G <- G_list[[nm]]
+      inside <- interior[[nm]]
+      variance <- rowSums((G %*% Sigma[[sc]]) * G)# one value per point
+      for (fn in names(FUNS)) {
+        bias2 <- as.numeric(G %*% M[, fn])^2# one value per point
+        crit <- bias2 + variance
+        out <- rbind(out, data.frame(rho = rho, scen = sc, fun = fn, method = nm,
+                                     crit = mean(crit), crit_int = mean(crit[inside]),
+                                     bias_edge = 1 - sum(bias2[inside]) / sum(bias2)))
+      }
+    }
+  }
+  out
+}
+
+# all criteria on a grid of rho = log(lambda), for the simulated data and in expectation
 run_exact <- function(rho = seq(-6, 18, by = 0.1)) {
   file <- file.path(CFG$out_dir, "exact.rds")
   if (file.exists(file)) return(invisible(readRDS(file)))
-  n  <- CFG$n
-  d1 <- gen_data("m1", "iid", 1)
-  P  <- get_matrices(fit_gam(d1, "GCV.Cp")); x <- d1$x
-  M  <- sapply(FUNS, function(f) f(x))
-  Sig <- lapply(names(SCEN), function(sc) CFG$sigma_eps^2 * toeplitz(acf_theory(sc, n - 1)))
-  names(Sig) <- names(SCEN)
-  neis <- exact_nei(n); ints <- lapply(setNames(names(neis), names(neis)), interior_points, n = n)
-  AD <- all_data_matrix()
-  nm_all <- c("GCV", names(neis))
-  Vgrid <- array(NA_real_, c(length(rho), length(nm_all), nrow(AD$Y)), dimnames = list(NULL, nm_all, NULL))
-  ISEgrid <- matrix(NA_real_, length(rho), nrow(AD$Y))
-  theo <- list()
-  for (r in seq_along(rho)) {
-    H  <- hat_matrix(P, exp(rho[r])); IH <- diag(n) - H; trH <- sum(diag(H))
-    Fh <- AD$Y %*% H                                   # H is symmetric
-    ISEgrid[r, ] <- rowMeans((Fh - AD$F)^2)
-    R  <- AD$Y - Fh
-    Vgrid[r, "GCV", ] <- n * rowSums(R^2) / (n - trH)^2
-    for (sc in names(SCEN)) for (fn in names(FUNS)) {
-      bm <- M[, fn] - H %*% M[, fn]
-      theo[[length(theo) + 1]] <- data.frame(rho = rho[r], scen = sc, fun = fn, method = "MASE",
-        crit = (sum(bm^2) + sum((H %*% Sig[[sc]]) * H)) / n, crit_int = NA, bias_edge = NA)
-      rm <- IH %*% M[, fn]
-      theo[[length(theo) + 1]] <- data.frame(rho = rho[r], scen = sc, fun = fn, method = "GCV",
-        crit = n * (sum(rm^2) + sum((IH %*% Sig[[sc]]) * IH)) / (n - trH)^2, crit_int = NA, bias_edge = NA)
+  
+  n <- CFG$n
+  dat <- gen_data("m1", "iid", 1)# only x matter here
+  P <- get_matrices(fit_gam(dat, "GCV.Cp"))
+  specs <- method_specs(n, 1)
+  sims <- all_data_matrix()
+  
+  # true curves and error covariance matrice
+  M <- sapply(FUNS, function(f) f(dat$x))
+  Sigma <- list()
+  for (sc in names(SCEN)) Sigma[[sc]] <- CFG$sigma_eps^2 * toeplitz(acf_theory(sc, n - 1))
+  
+  interior <- list()
+  for (nm in EXACT_METHODS) interior[[nm]] <- interior_points(nm, n)
+  
+  methods <- c("GCV", EXACT_METHODS)
+  Vgrid <- array(NA, c(length(rho), length(methods), nrow(sims$Y)),
+                 dimnames = list(NULL, methods, NULL))
+  ISEgrid <- matrix(NA, length(rho), nrow(sims$Y))
+  theory <- list()
+  
+  for (r in 1:length(rho)) {
+    H <- hat_matrix(P, exp(rho[r]))
+    
+    # simulated data --> one data set per row, so H and G multiply from right
+    fhat <- sims$Y %*% t(H)
+    ISEgrid[r, ] <- rowMeans((fhat - sims$Ftrue)^2)
+    Vgrid[r, "GCV", ] <- n * rowSums((sims$Y - fhat)^2) / (n - sum(diag(H)))^2
+    
+    G_list <- list()
+    for (nm in EXACT_METHODS) {
+      G_list[[nm]] <- G_matrix(H, specs[[nm]]$nei)
+      Vgrid[r, nm, ] <- rowMeans((sims$Y %*% t(G_list[[nm]]))^2)
     }
-    for (nm in names(neis)) {
-      G <- G_matrix(H, neis[[nm]])
-      E <- AD$Y %*% t(G)
-      Vgrid[r, nm, ] <- rowMeans(E^2)
-      it <- ints[[nm]]
-      for (sc in names(SCEN)) {
-        vpt <- rowSums((G %*% Sig[[sc]]) * G)          # variance part, per predicted point
-        for (fn in names(FUNS)) {
-          b2 <- drop(G %*% M[, fn])^2                  # squared bias part, per point
-          theo[[length(theo) + 1]] <- data.frame(rho = rho[r], scen = sc, fun = fn, method = nm,
-            crit = mean(b2 + vpt), crit_int = mean(b2[it] + vpt[it]),
-            bias_edge = if (length(it) < n) sum(b2[-it]) / sum(b2) else 0)
-        }
-      }
-    }
-    if (r %% 20 == 0) message(sprintf("exact grid: %d / %d", r, length(rho)))
+    
+    theory[[r]] <- expected_values(rho[r], H, G_list, M, Sigma, interior)
+    if (r %% 20 == 0) message("exact grid: ", r, " / ", length(rho))
   }
-  out <- list(rho = rho, key = AD$key, Vgrid = Vgrid, ISEgrid = ISEgrid, theory = do.call(rbind, theo))
+  
+  out <- list(rho = rho, key = sims$key, Vgrid = Vgrid, ISEgrid = ISEgrid,
+              theory = do.call(rbind, theory))
   saveRDS(out, file)
   invisible(out)
 }
@@ -520,49 +555,79 @@ run_exact <- function(rho = seq(-6, 18, by = 0.1)) {
 grid_argmin <- function(rho, v) {
   j <- which.min(v); q <- rho[j]
   if (j > 1 && j < length(v)) {
-    y <- v[(j - 1):(j + 1)]; den <- y[1] - 2 * y[2] + y[3]
-    if (den > 0) q <- q + (rho[2] - rho[1]) / 2 * (y[1] - y[3]) / den
+    y <- v[(j - 1):(j+1)]; den <-y[1] - 2*y[2] +y[3]
+    if (den > 0) q <-q + (rho[2] - rho[1]) / 2 * (y[1]-y[3]) / den
   }
   q
 }
 
-## (a) Expected-criterion minimisers relative to the MASE minimiser, in log10 units
+# distance between the minimum of each expected criterion and the best lambda (log10)
 theory_offsets <- function(ex) {
-  th <- ex$theory
-  do.call(rbind, lapply(split(th, list(th$scen, th$fun), drop = TRUE), function(d) {
-    rm <- grid_argmin(d$rho[d$method == "MASE"], d$crit[d$method == "MASE"])
-    do.call(rbind, lapply(setdiff(unique(d$method), "MASE"), function(m) {
-      q <- d[d$method == m, ]
-      j <- which.min(abs(q$rho - grid_argmin(q$rho, q$crit)))
-      data.frame(scen = d$scen[1], fun = d$fun[1], method = m,
-                 d_all = (grid_argmin(q$rho, q$crit) - rm) / log(10),
-                 d_int = if (all(is.na(q$crit_int))) NA else (grid_argmin(q$rho, q$crit_int) - rm) / log(10),
-                 bias_edge = q$bias_edge[j])
-    }))
-  }))
+  out <- NULL
+  for (fn in names(FUNS)) {
+    for (sc in names(SCEN)) {
+      d <- ex$theory[ex$theory$fun == fn & ex$theory$scen == sc, ]
+      mase <- d[d$method == "MASE", ]
+      rho_best <- grid_argmin(mase$rho, mase$crit)
+      
+      for (m in c("GCV", EXACT_METHODS)) {
+        q <- d[d$method == m, ]
+        rho_all <- grid_argmin(q$rho, q$crit)
+        rho_int <- NA                                    # GCV has no interior version
+        if (m != "GCV") rho_int <- grid_argmin(q$rho, q$crit_int)
+        
+        nearest <- which.min(abs(q$rho - rho_all))
+        out <- rbind(out, data.frame(
+          scen = sc, fun = fn, method = m,
+          d_all = (rho_all - rho_best) / log(10),
+          d_int = (rho_int - rho_best) / log(10),
+          bias_edge = q$bias_edge[nearest]))
+      }
+    }
+  }
+  out
 }
 
-## (b) Did mgcv stop at the global minimum? Compare mgcv's lambda with the grid minimum
-## (curve interpolated at mgcv's lambda; a local minimum = grid minimum lower by > 1%
-## and more than 0.5 away in log lambda). ise_global = ISE at the global minimum.
-local_minima <- function(ex, res) {
-  idx <- match(paste(res$fun, res$scen, res$rep), paste(ex$key$fun, ex$key$scen, ex$key$rep))
-  keep <- which(as.character(res$method) %in% dimnames(ex$Vgrid)[[2]])
-  out <- lapply(keep, function(i) {
-    v  <- ex$Vgrid[, as.character(res$method[i]), idx[i]]
-    rl <- log(res$lambda[i])
-    vi <- if (rl <= min(ex$rho)) v[1] else if (rl >= max(ex$rho)) v[length(v)] else splinefun(ex$rho, v)(rl)
-    j  <- which.min(v)
-    loc <- (v[j] < vi * (1 - 0.01)) && abs(ex$rho[j] - rl) > 0.5
-    data.frame(fun = res$fun[i], scen = as.character(res$scen[i]), rep = res$rep[i],
-               method = as.character(res$method[i]), local = loc,
-               d_global = (rl - ex$rho[j]) / log(10), ise = res$ise[i],
-               ise_global = if (loc) ex$ISEgrid[j, idx[i]] else res$ise[i],
-               global_at_edge = j %in% c(1, length(v)))
-  })
-  do.call(rbind, out)
+# did mgcv stop at the global minimum of the criterion?
+# local = TRUE if the grid minimum is lower by more than min_drop (relative)
+# and further than min_dist in log(lambda)
+local_minima <- function(ex, res, min_drop = 0.01, min_dist = 0.5) {
+  res <- res[res$method %in% dimnames(ex$Vgrid)[[2]], ]
+  method <- as.character(res$method)
+  rho <- ex$rho
+  
+  # column of Vgrid that contains the data set of each fit
+  id <- match(paste(res$fun, res$scen, res$rep),
+              paste(ex$key$fun, ex$key$scen, ex$key$rep))
+  
+  N <- nrow(res)
+  local <- logical(N)
+  at_edge <- logical(N)
+  d_global <- numeric(N)
+  ise_global <- res$ise
+  
+  for (i in 1:N) {
+    V <- ex$Vgrid[, method[i], id[i]]
+    j <- which.min(V)                                    # global minimum on the grid
+    
+    # value of the criterion at mgcv's lambda (kept inside the grid)
+    rho_mgcv <- log(res$lambda[i])
+    rho_in <- min(max(rho_mgcv, min(rho)), max(rho))
+    V_mgcv <- spline(rho, V, xout = rho_in)$y
+    
+    lower <- V[j] < (1 - min_drop) * V_mgcv
+    far <- abs(rho[j] - rho_mgcv) > min_dist
+    local[i] <- lower && far
+    if (local[i]) ise_global[i] <- ex$ISEgrid[j, id[i]]
+    
+    d_global[i] <- (rho_mgcv - rho[j]) / log(10)
+    at_edge[i] <- j == 1 || j == length(rho)
+  }
+  
+  data.frame(fun = res$fun, scen = as.character(res$scen), rep = res$rep, method = method,
+             local = local, d_global = d_global, ise = res$ise, ise_global = ise_global,
+             global_at_edge = at_edge)
 }
-
 
 
 ## ---- 9. Summaries -------------------------------------------------------------------------
@@ -573,40 +638,70 @@ gm_change <- function(r) {                         # r = paired ISE ratios
     hi = 100 * (exp(mean(D) + 1.96 * s) - 1), win = 100 * mean(D < 0))
 }
 
+# one row per function, process and method (averages over the replicates)
 summarise_results <- function(res) {
-  res <- res[order(res$fun, res$scen, res$method, res$rep), ]
-  grp <- split(res, list(res$fun, res$scen, res$method), drop = TRUE)
-  out <- do.call(rbind, lapply(grp, function(d) {
-    g <- res[res$fun == d$fun[1] & res$scen == d$scen[1] & res$method == "GCV", ]
-    g <- g[match(d$rep, g$rep), ]
-    data.frame(fun = d$fun[1], scen = as.character(d$scen[1]), method = as.character(d$method[1]),
-               family = d$family[1], par = if (d$family[1] == "NCV-auto") NA else d$par[1], R = nrow(d),
-               ratio_or_med = median(d$ise_ratio), ratio_or_gm = exp(mean(log(d$ise_ratio))),
-               ise_mean = mean(d$ise), ise_mcse = mcse(d$ise),
-               t(gm_change(d$ise / g$ise)),
-               dlog10 = mean(d$dlog10), dlog10_mcse = mcse(d$dlog10), dlog10_sd = sd(d$dlog10),
-               edf = mean(d$edf), cov_own = mean(d$cov_own), cov_std = mean(d$cov_std),
-               cov_wood = mean(d$cov_wood), cov_mcse = max(mcse(d$cov_own), mcse(d$cov_wood)),
-               se_own = mean(d$se_own), se_std = mean(d$se_std), se_wood = mean(d$se_wood),
-               rmse = sqrt(mean(d$ise)),
-               h_auto_med = if (d$family[1] == "NCV-auto") median(d$par) else NA)
-  }))
-  rownames(out) <- NULL
-  out[order(out$fun, match(out$scen, names(SCEN)), match(out$method, METHOD_LEVELS)), ]
+  out <- NULL
+  for (fn in names(FUNS)) {
+    for (sc in names(SCEN)) {
+      d_all <- res[res$fun == fn & res$scen == sc, ]
+      gcv <- d_all[d_all$method == "GCV", ]
+      
+      for (m in METHOD_LEVELS) {
+        d <- d_all[d_all$method == m, ]
+        if (nrow(d) == 0) next
+        
+        # ISE against GCV on the same data sets
+        ise_gcv <- gcv$ise[match(d$rep, gcv$rep)]
+        change <- gm_change(d$ise / ise_gcv)
+        
+        # NCV-auto has a different h in every replicate
+        auto <- m == "NCV_auto"
+        par <- if (auto) NA else d$par[1]
+        h_auto <- if (auto) median(d$par) else NA
+        
+        info <- data.frame(fun = fn, scen = sc, method = m, family = d$family[1],
+                           par = par, R = nrow(d))
+        ise <- data.frame(ratio_or_med = median(d$ise_ratio),
+                          ratio_or_gm = exp(mean(log(d$ise_ratio))),
+                          ise_mean = mean(d$ise), ise_mcse = mcse(d$ise),
+                          chg = change[["chg"]], lo = change[["lo"]],
+                          hi = change[["hi"]], win = change[["win"]])
+        lambda <- data.frame(dlog10 = mean(d$dlog10), dlog10_mcse = mcse(d$dlog10),
+                             dlog10_sd = sd(d$dlog10), edf = mean(d$edf))
+        cover <- data.frame(cov_own = mean(d$cov_own), cov_std = mean(d$cov_std),
+                            cov_wood = mean(d$cov_wood),
+                            cov_mcse = max(mcse(d$cov_own), mcse(d$cov_wood)),
+                            se_own = mean(d$se_own), se_std = mean(d$se_std),
+                            se_wood = mean(d$se_wood))
+        
+        out <- rbind(out, cbind(info, ise, lambda, cover,
+                                rmse = sqrt(mean(d$ise)), h_auto_med = h_auto))
+      }
+    }
+  }
+  out
 }
 
-## Best member of each family per (function, process), chosen with the oracle:
-## smallest geometric mean of ISE / ISE_oracle
+# best parameter of each family, chosen with the oracle:
+# smallest geometric mean of ISE/ISE_oracle
 best_of_family <- function(summ) {
-  s <- summ[summ$family %in% c("Block", "Buffered", "NCV"), ]
-  b <- do.call(rbind, lapply(split(s, list(s$fun, s$scen, s$family), drop = TRUE),
-                             function(d) d[which.min(d$ratio_or_gm), ]))
-  b[order(b$fun, match(b$scen, names(SCEN)), b$family), ]
+  out <- NULL
+  for (fn in names(FUNS)) {
+    for (sc in names(SCEN)) {
+      for (fam in c("Block", "Buffered", "NCV")) {
+        d <- summ[summ$fun == fn & summ$scen == sc & summ$family == fam, ]
+        out <- rbind(out, d[which.min(d$ratio_or_gm), ])
+      }
+    }
+  }
+  out
 }
 
 ## Long-run variance factor tau = sum_k rho(k) (1 for i.i.d.): a single summary of
 ## strength x range of the dependence
 tau_scen <- function(sc) { r <- acf_theory(sc, 2000); 1 + 2 * sum(r[-1]) }
+
+
 
 ## ---- 10. Figures ----------------------------------------------------------------------------
 ## Colours follow the method family, never its rank (validated categorical palette).
@@ -849,62 +944,96 @@ fig_auto <- function(res, best) {
 }
 
 ## ---- 11. LaTeX tables -------------------------------------------------------------------------
-fmt_ci <- function(c, lo, hi) { z <- function(v) { v <- round(v); v[v == 0] <- 0; v }
-  sprintf("$%+.0f$ {\\scriptsize[%+.0f, %+.0f]}", z(c), z(lo), z(hi)) }
-write_tex <- function(lines, name) {
-  dir.create(file.path(CFG$out_dir, "tables"), recursive = TRUE, showWarnings = FALSE)
-  writeLines(gsub("\\+", "{+}", lines, fixed = FALSE), file.path(CFG$out_dir, "tables", paste0(name, ".tex")))
+## Each table is saved as rows "a & b & c \\" in results/tables/<name>.tex.
+## The header of each table is written in the report.
+
+# one row of a LaTeX table
+tex_row <- function(cells) paste(paste(cells, collapse = " & "), "\\\\")
+
+write_tex <- function(rows, name) {
+  folder <- file.path(CFG$out_dir, "tables")
+  dir.create(folder, recursive = TRUE, showWarnings = FALSE)
+  rows <- gsub("+", "{+}", rows, fixed = TRUE)
+  writeLines(rows, file.path(folder, paste0(name, ".tex")))
 }
 
-make_tables <- function(summ, best, lm) {
-  o <- scen_order()
-  ## Table: processes
-  rows <- sapply(o, function(s) { r <- acf_theory(s, 10)
-    sprintf("%s & %s & %s & %.2f & %.2f & %.2f & %.2f \\\\", SCEN[[s]]$label,
-            if (length(SCEN[[s]]$ar)) paste(SCEN[[s]]$ar, collapse = ", ") else "--",
-            if (length(SCEN[[s]]$ma)) paste(SCEN[[s]]$ma, collapse = ", ") else "--",
-            r[2], r[3], r[11], tau_scen(s)) })
+# change in percent with its 95% interval; adding 0 turns -0 into 0
+fmt_ci <- function(est, lo, hi) {
+  v <- round(c(est, lo, hi)) + 0
+  sprintf("$%+.0f$ {\\scriptsize[%+.0f, %+.0f]}", v[1], v[2], v[3])
+}
+
+make_tables <- function(summ, best, minima) {
+  scens <- scen_order()
+  
+  # 1. error processes: coefficients, autocorrelation at lags 1, 2, 10, and tau
+  rows <- c()
+  for (sc in scens) {
+    p <- SCEN[[sc]]
+    r <- acf_theory(sc, 10)                    # r[1] is lag 0
+    ar <- if (length(p$ar) > 0) paste(p$ar, collapse = ", ") else "--"
+    ma <- if (length(p$ma) > 0) paste(p$ma, collapse = ", ") else "--"
+    nums <- sprintf("%.2f", c(r[2], r[3], r[11], tau_scen(sc)))
+    rows <- c(rows, tex_row(c(p$label, ar, ma, nums)))
+  }
   write_tex(rows, "tab_processes")
-  ## Table: best of each family vs GCV (dagger: more than 25% of the fits stopped at a
-  ## local, not global, minimum of the criterion)
-  locpct <- tapply(lm$local, paste(lm$fun, lm$scen, lm$method), mean)
-  rows <- unlist(lapply(c("m1", "m2"), function(fn) c(sprintf("\\multicolumn{6}{l}{\\textit{%s}} \\\\", if (fn == "m1") "$m_1$" else "$m_2$"),
-    sapply(o, function(s) {
-      g <- function(fam) best[best$fun == fn & best$scen == s & best$family == fam, ]
-      au <- summ[summ$fun == fn & summ$scen == s & summ$method == "NCV_auto", ]
-      gc <- summ[summ$fun == fn & summ$scen == s & summ$method == "GCV", ]
-      cell <- function(q, show_par = TRUE) {
-        lp <- locpct[paste(fn, s, q$method)]
-        paste0(fmt_ci(q$chg, q$lo, q$hi), if (show_par) sprintf(" (%g)", q$par) else "",
-               if (show_par && isTRUE(lp > 0.25)) "$^\\dagger$" else "") }
-      sprintf("%s & %.2f & %s & %s & %s & %s \\\\", SCEN[[s]]$label, gc$ratio_or_gm,
-              cell(g("Block")), cell(g("Buffered")), cell(g("NCV")), cell(au, FALSE))
-    }))))
+  
+  # 2. best of each family against GCV
+  #    dagger: more than 25% of the fits stopped at a local minimum
+  rows <- c()
+  for (fn in names(FUNS)) {
+    title <- if (fn == "m1") "$m_1$" else "$m_2$"
+    rows <- c(rows, sprintf("\\multicolumn{6}{l}{\\textit{%s}} \\\\", title))
+    for (sc in scens) {
+      gcv <- summ[summ$fun == fn & summ$scen == sc & summ$method == "GCV", ]
+      auto <- summ[summ$fun == fn & summ$scen == sc & summ$method == "NCV_auto", ]
+      cells <- c(SCEN[[sc]]$label, sprintf("%.2f", gcv$ratio_or_gm))
+      for (fam in c("Block", "Buffered", "NCV")) {
+        q <- best[best$fun == fn & best$scen == sc & best$family == fam, ]
+        cell <- paste0(fmt_ci(q$chg, q$lo, q$hi), sprintf(" (%g)", q$par))
+        local <- minima$local[minima$fun == fn & minima$scen == sc & minima$method == q$method]
+        if (isTRUE(mean(local) > 0.25)) cell <- paste0(cell, "$^\\dagger$")
+        cells <- c(cells, cell)
+      }
+      cells <- c(cells, fmt_ci(auto$chg, auto$lo, auto$hi))
+      rows <- c(rows, tex_row(cells))
+    }
+  }
   write_tex(rows, "tab_best")
-  ## Table: local minima
-  lm$family <- sapply(method_specs(CFG$n, 1)[lm$method], `[[`, "family")
-  lm$family[lm$method == "GCV"] <- "GCV"
-  agg <- do.call(rbind, lapply(split(lm, list(lm$fun, lm$method), drop = TRUE), function(d) {
-    by_s <- tapply(d$local, d$scen, mean)
-    data.frame(fun = d$fun[1], method = d$method[1], pct = 100 * mean(d$local), worst = 100 * max(by_s),
-               worst_s = names(by_s)[which.max(by_s)],
-               ise_chg = 100 * max(abs(tapply(log(d$ise_global / d$ise), d$scen, function(v) exp(mean(v)) - 1))),
-               toosmall = 100 * mean(d$d_global[d$local] < 0))
-  }))
-  agg <- agg[order(match(agg$method, METHOD_LEVELS), agg$fun), ]
-  w <- reshape(agg[, c("fun", "method", "pct", "worst", "ise_chg")], idvar = "method", timevar = "fun", direction = "wide")
-  rows <- sprintf("%s & %.1f & %.0f & %.0f & %.1f & %.0f & %.0f \\\\", method_lab(w$method),
-                  w$pct.m1, w$worst.m1, w$ise_chg.m1, w$pct.m2, w$worst.m2, w$ise_chg.m2)
+  
+  # 3. local minima: % of fits, worst process, largest change of the ISE
+  rows <- c()
+  summary_minima <- NULL
+  for (m in METHOD_LEVELS) {
+    if (!(m %in% minima$method)) next
+    cells <- method_lab(m)
+    for (fn in names(FUNS)) {
+      d <- minima[minima$fun == fn & minima$method == m, ]
+      share <- tapply(d$local, d$scen, mean)                       # per process
+      ise_chg <- tapply(log(d$ise_global / d$ise), d$scen, mean)
+      pct <- 100 * mean(d$local)
+      worst <- 100 * max(share)
+      chg <- 100 * max(abs(exp(ise_chg) - 1))
+      cells <- c(cells, sprintf("%.1f", pct), sprintf("%.0f", worst), sprintf("%.0f", chg))
+      summary_minima <- rbind(summary_minima, data.frame(
+        fun = fn, method = m, pct = pct, worst = worst, worst_s = names(which.max(share)),
+        ise_chg = chg, toosmall = 100 * mean(d$d_global[d$local] < 0)))
+    }
+    rows <- c(rows, tex_row(cells))
+  }
   write_tex(rows, "tab_minima")
-  write.csv(agg, file.path(CFG$out_dir, "local_minima_summary.csv"), row.names = FALSE)
-  ## Appendix: geometric-mean ISE / oracle, every method
-  for (fn in c("m1", "m2")) {
-    s <- summ[summ$fun == fn, ]
-    rows <- sapply(METHOD_LEVELS, function(m) paste0(method_lab(m), " & ",
-      paste(sprintf("%.2f", s$ratio_or_gm[match(paste(o, m), paste(s$scen, s$method))]), collapse = " & "), " \\\\"))
+  write.csv(summary_minima, file.path(CFG$out_dir, "local_minima_summary.csv"), row.names = FALSE)
+  
+  # 4. appendix: ISE / oracle (geometric mean) for every method
+  for (fn in names(FUNS)) {
+    rows <- c()
+    for (m in METHOD_LEVELS) {
+      s <- summ[summ$fun == fn & summ$method == m, ]
+      ratio <- s$ratio_or_gm[match(scens, s$scen)]
+      rows <- c(rows, tex_row(c(method_lab(m), sprintf("%.2f", ratio))))
+    }
     write_tex(rows, paste0("tab_all_", fn))
   }
-  invisible(TRUE)
 }
 
 ## ---- 12. Execution ------------------------------------------------------------------------------
