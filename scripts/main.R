@@ -110,6 +110,9 @@ method_specs <- function(n) {
 ## ---- 3. Fitting, linear smoother and exact CV criterion ---------------------
 
 fit_gam <- function(dat, method, nei = NULL, sp = NULL) {
+  # mgcv <= 1.9-1 usa k, m, i, mi; le versioni successive a, ma, d, md
+  if (!is.null(nei))
+    nei <- c(nei, list(k = nei$a, m = nei$ma, i = nei$d, mi = nei$md))
   gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat,
       method = method, sp = sp, nei = nei,
       control = gam.control(ncv.threads = 1))
