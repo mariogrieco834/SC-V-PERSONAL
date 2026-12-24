@@ -351,7 +351,8 @@ fig_best <- function(res, best) {
     geom_hline(yintercept = 1, colour = INK, linewidth = 0.55) +
     geom_boxplot(outlier.size = 0.25, linewidth = 0.28, width = 0.78,
                  position = position_dodge(0.84)) +
-    stat_summary(fun = mean, geom = "point", shape = 23, size = 1.3,
+    stat_summary(aes(group = M), fun = function(v) log10(mean(10^v)),
+                 geom = "point", shape = 23, size = 1.3,
                  fill = "white", colour = INK, stroke = 0.35,
                  position = position_dodge(0.84), show.legend = FALSE) +
     scale_y_log10(breaks = c(1, 2, 5, 10, 20)) +
