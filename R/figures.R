@@ -91,7 +91,9 @@ gap_size <- function(family, par) {
 }
 
 
-# Figura 2: Esempio tipico su m1 — mostra chiaramente l'overfitting di GCV vs NCV
+# Figura 2: Esempio tipico su m1, GCV contro NCV
+# GCV e' una linea sottile disegnata sopra quella spessa di NCV: con errori i.i.d. le due
+# curve coincidono e cosi' restano visibili entrambe
 fig_example <- function(res, best, scens = c("iid", "ar06", "ar085"), fn = "m1") {
   library(ggplot2)
   B <- do.call(rbind, lapply(scens, function(sc) {
@@ -107,36 +109,38 @@ fig_example <- function(res, best, scens = c("iid", "ar06", "ar085"), fn = "m1")
     fit_ncv <- as.numeric(predict(fit_gam(d, "NCV", sp[[hb]]$nei)))
 
     rbind(
-      data.frame(scen = sc, x = d$x, y = d$y, fit = d$f,     curve = "True m1(x)"),
-      data.frame(scen = sc, x = d$x, y = d$y, fit = fit_gcv, curve = "GCV (overfits noise)"),
+      data.frame(scen = sc, x = d$x, y = d$y, fit = d$f,     curve = "True function m1"),
+      data.frame(scen = sc, x = d$x, y = d$y, fit = fit_gcv, curve = "GCV"),
       data.frame(scen = sc, x = d$x, y = d$y, fit = fit_ncv, curve = "NCV (best h)")
     )
   }))
   B$S <- scen_lab(B$scen)
-  B$curve <- factor(B$curve, levels = c("True m1(x)", "GCV (overfits noise)", "NCV (best h)"))
+  levels(B$S) <- sub("^AR\\(1\\), ", "AR(1), \u03c6 = ", levels(B$S))
+  B$curve <- factor(B$curve, levels = c("GCV", "NCV (best h)", "True function m1"))
   pts <- B[!duplicated(B[, c("scen", "x")]), ]
 
   ggplot(B, aes(x, fit)) +
     geom_point(data = pts, aes(y = y), colour = "#c7c6c1", size = 0.45) +
-    geom_line(data = B[B$curve == "GCV (overfits noise)", ],
-              aes(colour = curve, linetype = curve), linewidth = 0.65) +
     geom_line(data = B[B$curve == "NCV (best h)", ],
-              aes(colour = curve, linetype = curve), linewidth = 0.85) +
-    geom_line(data = B[B$curve == "True m1(x)", ],
-              aes(colour = curve, linetype = curve), linewidth = 0.6) +
+              aes(colour = curve, linetype = curve, linewidth = curve)) +
+    geom_line(data = B[B$curve == "GCV", ],
+              aes(colour = curve, linetype = curve, linewidth = curve)) +
+    geom_line(data = B[B$curve == "True function m1", ],
+              aes(colour = curve, linetype = curve, linewidth = curve)) +
     scale_colour_manual(
-      values = c("True m1(x)" = INK, "GCV (overfits noise)" = "#d63031", "NCV (best h)" = "#009e73"),
-      name = NULL
+      values = c("True function m1" = INK, "GCV" = "#d63031", "NCV (best h)" = "#009e73"),
+      breaks = levels(B$curve), name = NULL
     ) +
     scale_linetype_manual(
-      values = c("True m1(x)" = "22", "GCV (overfits noise)" = "solid", "NCV (best h)" = "solid"),
-      name = NULL
+      values = c("True function m1" = "22", "GCV" = "solid", "NCV (best h)" = "solid"),
+      breaks = levels(B$curve), name = NULL
+    ) +
+    scale_linewidth_manual(
+      values = c("True function m1" = 0.6, "GCV" = 0.5, "NCV (best h)" = 1.5),
+      breaks = levels(B$curve), name = NULL
     ) +
     facet_wrap(~ S, nrow = 1) +
-    labs(
-      x = "x", y = "y",
-      subtitle = "Typical replicate on m1: under positive correlation GCV tracks the noise excursions, while NCV recovers the true curve"
-    ) +
+    labs(x = "x", y = "y") +
     theme_rep()
 }
 
