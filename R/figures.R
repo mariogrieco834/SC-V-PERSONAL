@@ -232,7 +232,9 @@ fig_lambda_gap <- function(summ, scens = c("iid", "ar06", "ma6", "ar085")) {
 
 
 # Figura 9: Curve esatte dei criteri su UNA SOLA RUN + evidenza del minimo locale di Block CV
-fig_criteria <- function(fn = "m1", sc = "ar085", b = 1) {
+# b = 12: tra le repliche m1/ar085 in cui Block b = 40 si ferma su un lambda troppo piccolo, e' la
+# piu' vicina alla mediana per distanza da, ed eccesso su, il minimo globale (results/local_minima_raw.csv)
+fig_criteria <- function(fn = "m1", sc = "ar085", b = 12) {
   library(ggplot2)
   d <- gen_data(fn, sc, b)
   n <- nrow(d)
@@ -273,7 +275,8 @@ fig_criteria <- function(fn = "m1", sc = "ar085", b = 1) {
     data.frame(curve = factor(nm, levels = names(cur)), l = l_mgcv, v = v_mgcv)
   }))
 
-  blk_pt <- mgcv_pts[mgcv_pts$curve == "Block b = 40", ]
+  blk_pt  <- mgcv_pts[mgcv_pts$curve == "Block b = 40", ]
+  blk_min <- mins[mins$curve == "Block b = 40", ]
   cols <- c("ISE (truth)" = INK, "GCV" = "#8a8983", "Block b = 40" = "#257de0",
             "Buffered h = 6" = "#f47230", "NCV h = 6" = "#00b894", "NCV h = 24" = "#008a17")
 
@@ -283,21 +286,22 @@ fig_criteria <- function(fn = "m1", sc = "ar085", b = 1) {
     geom_point(data = mgcv_pts, aes(fill = curve), shape = 21, size = 2.4,
                colour = "white", stroke = 0.55, show.legend = FALSE) +
     annotate("segment",
-             x = blk_pt$l + 0.15, y = blk_pt$v + 0.25,
-             xend = blk_pt$l + 0.02, yend = blk_pt$v + 0.04,
+             x = blk_pt$l, y = 0.62, xend = blk_pt$l, yend = blk_pt$v + 0.04,
              colour = "#257de0", linewidth = 0.45,
              arrow = arrow(length = grid::unit(0.14, "cm"))) +
-    annotate("text",
-             x = blk_pt$l + 0.15, y = blk_pt$v + 0.33,
-             label = "Local minimum where\nmgcv stops (Block b = 40)",
-             colour = "#1b5fad", size = 2.8, fontface = "bold") +
+    annotate("text", x = blk_pt$l, y = 0.70,
+             label = "mgcv stops here\n(Block b = 40)", colour = "#1b5fad", size = 2.8) +
+    annotate("segment",
+             x = blk_min$l, y = 0.27, xend = blk_min$l, yend = 0.04,
+             colour = "#257de0", linewidth = 0.45,
+             arrow = arrow(length = grid::unit(0.14, "cm"))) +
+    annotate("text", x = blk_min$l, y = 0.34,
+             label = "global minimum\n(Block b = 40)", colour = "#1b5fad", size = 2.8) +
     scale_colour_manual(values = cols, name = NULL) +
     scale_fill_manual(values = cols, guide = "none") +
     labs(
       x = expression(log[10]~lambda),
       y = "log criterion, rescaled to [0, 1]",
-      subtitle = sprintf("Single replicate (%s, %s, run %d): non-convex criteria can trap mgcv away from the global minimum",
-                         fn, SCEN[[sc]]$label, b),
       caption = "Cross (x) = global minimum on grid   |   Filled dot = lambda selected by mgcv"
     ) +
     theme_rep() +

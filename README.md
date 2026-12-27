@@ -16,6 +16,7 @@ GCV is the benchmark, LOOCV is a further baseline, and the oracle smoothing para
 | Path | Content |
 |---|---|
 | `scripts/main.R` | Data generation, cross-validation schemes, Monte Carlo study, summaries; entry point |
+| `scripts/local_minima.R` | Post-processing: selections far from the global minimum of the criterion, boundary effect in NCV |
 | `R/config.R` | Simulation settings, error processes, target functions, method names |
 | `R/figures.R` | Figures of the report |
 | `R/tables.R` | LaTeX tables of the report |
@@ -51,6 +52,8 @@ Use `Rscript` rather than `source()`: the study only starts when the script is r
 
 `RUN_MAIN` saves one file per function and error process in `results/sim/` and skips those that already exist, so an interrupted run can be restarted. With all 18 files in place, the command only rebuilds summaries, tables and figures. Delete `results/sim/` after changing the simulation code. The number of cores is set in `CFG$n_cores` (default: all but one).
 
+The table on local minima and the boundary diagnosis are produced from `results/raw_main.csv` with `Rscript scripts/local_minima.R` (about 10 min on one core).
+
 ## Outputs
 
 | File | Content | In Git |
@@ -59,6 +62,9 @@ Use `Rscript` rather than `source()`: the study only starts when the script is r
 | `results/raw_main.csv` | The same rows in a single file (68,400 rows) | no |
 | `results/summary_main.csv` | Averages per function, error process and method | yes |
 | `results/best_of_family.csv` | Best Block, Buffered and NCV member per setting (lowest mean ISE / oracle ISE) | yes |
+| `results/local_minima.csv` | Percentage of non-global selections and mean ISE with mgcv and global minima, by function and method | yes |
+| `results/local_minima_raw.csv` | The same information for each data set and method | no |
+| `results/boundary_effect.csv` | Contribution of the boundary points to the NCV criterion | yes |
 | `results/tables/*.tex` | LaTeX tables | yes |
 | `figs/*.pdf`, `figs/*.png` | Figures | yes |
 
@@ -70,7 +76,7 @@ Rebuilding the figures requires `results/sim/`, which is excluded by `.gitignore
 | `fig03_lambda` | Selected λ relative to the oracle λ |
 | `fig06_tradeoff` | ISE relative to the oracle against the number of omitted points |
 | `fig08_lambda_gap` | Selected λ relative to the oracle against the number of omitted points |
-| `fig09_criteria` | Exact criteria on a single replicate, with a local minimum |
+| `fig09_criteria` | Exact criteria on a single replicate (m1, AR(1) with φ = 0.85, replicate 12), with a local minimum |
 | `fig10_coverage` | Pointwise coverage of 95% intervals |
 | `fig12_ise_oracle` | ISE relative to the oracle, best member of each family |
 
