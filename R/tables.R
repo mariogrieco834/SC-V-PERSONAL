@@ -89,4 +89,26 @@ make_tables <- function(summ, best) {
     }
     write_tex(rows, paste0("tab_all_", fn))
   }
+
+  # 4. Dipendenza residua R(h) e miglior raggio
+  table_dependence(best)
+}
+
+# Tabella 5: R(h) = somma delle autocorrelazioni oltre il lag h, dai parametri del processo.
+# Sfondo verde = miglior h di NCV per m1, grassetto = miglior h per m2.
+table_dependence <- function(best) {
+  H <- c(0, 1, 2, 6, 12, 24, 40)
+  best_h <- function(fn, sc) best$par[best$fun == fn & best$scen == sc & best$family == "NCV"]
+  rows <- sapply(scen_order(), function(sc) {
+    p   <- SCEN[[sc]]
+    # lo zero aggiunto serve per i.i.d.: ARMAacf non accetta un modello vuoto
+    rho <- unname(ARMAacf(ar = c(p$ar, 0), ma = c(p$ma, 0), lag.max = 1000))[-1]
+    R   <- round(sapply(H, function(h) sum(rho[seq_along(rho) > h])), 2) + 0
+    b1  <- best_h("m1", sc); b2 <- best_h("m2", sc)
+    txt <- sprintf("%.2f", R)
+    txt <- ifelse(H == b2, sprintf("$\\mathbf{%s}$", txt), sprintf("$%s$", txt))
+    txt <- ifelse(H == b1, paste0("\\cellcolor{bestcell}", txt), txt)
+    tex_row(c(p$label, max(0, which(abs(rho) >= 0.05)), txt, b1, b2))
+  })
+  write_tex(unname(rows), "tab_dependence")
 }
