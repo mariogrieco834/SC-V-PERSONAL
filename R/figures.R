@@ -1,388 +1,230 @@
-# Funzioni grafiche per il report (Figure 2, 3, 6, 8, 9, 10, 12)
+# Figures of the report
 
-FAM_COL <- c(
-  "GCV"      = "#3d3d3a",
-  "LOOCV"    = "#8a8983",
-  "Block"    = "#257de0",
-  "Buffered" = "#f47230",
-  "NCV"      = "#00b894",
-  "NCV-auto" = "#6a4ce2"
-)
+library(ggplot2)
 
-MCOL <- c(
-  "GCV"             = "#3d3d3a",
-  "LOOCV"           = "#8a8983",
-  "Block (best)"    = "#257de0",
-  "Buffered (best)" = "#f47230",
-  "NCV (best)"      = "#00b894",
-  "NCV-auto"        = "#6a4ce2"
-)
+theme_set(theme_bw(base_size = 10) + theme(legend.position = "bottom"))
 
-MSHAPE <- c(
-  "GCV"             = 16,   # cerchio pieno
-  "Block (best)"    = 15,   # quadrato pieno
-  "Buffered (best)" = 17,   # triangolo pieno
-  "NCV (best)"      = 18,   # rombo pieno
-  "NCV-auto"        = 4     # croce x
-)
-
-INK <- "#191919"
-MUTED <- "#666666"
-
-theme_rep <- function(base = 9.5) {
-  ggplot2::theme_minimal(base_size = base) +
-    ggplot2::theme(
-      panel.grid.minor   = ggplot2::element_blank(),
-      panel.grid.major   = ggplot2::element_line(colour = "#e8e7e3", linewidth = 0.3),
-      strip.text         = ggplot2::element_text(face = "bold", hjust = 0, colour = INK),
-      axis.text          = ggplot2::element_text(colour = INK),
-      plot.subtitle      = ggplot2::element_text(colour = MUTED, size = base * 0.92),
-      plot.caption       = ggplot2::element_text(colour = MUTED, size = base * 0.88),
-      legend.position    = "top",
-      legend.justification = "left",
-      plot.margin        = ggplot2::margin(4, 6, 4, 4)
-    )
-}
-
-save_fig <- function(name, p, w = 6.5, h = 3.5) {
-  dir.create(CFG$fig_dir, recursive = TRUE, showWarnings = FALSE)
-  ggplot2::ggsave(file.path(CFG$fig_dir, paste0(name, ".pdf")), p, width = w, height = h, device = grDevices::cairo_pdf)
-  ggplot2::ggsave(file.path(CFG$fig_dir, paste0(name, ".png")), p, width = w, height = h, dpi = 220, bg = "white")
-}
-
-scen_order <- function() names(SCEN)
+# Same colours in all the figures, black is the truth / oracle
+cols <- c(GCV = "orange", LOOCV = "gray50", Block = "blue", Buffered = "red", NCV = "forestgreen")
+best_labels <- c(GCV = "GCV", LOOCV = "LOOCV", Block = "Block (best)",
+                 Buffered = "Buffered (best)", NCV = "NCV (best)")
 
 scen_lab <- function(s) {
-  o <- scen_order()
-  l <- sapply(SCEN, `[[`, "label")[o]
-  factor(l[match(s, o)], levels = l)
+  labels <- sapply(SCEN, function(sc) sc$label)
+  factor(labels[as.character(s)], levels = labels)
 }
 
-fun_lab <- function(f) {
-  factor(c(m1 = "m1 (smooth)", m2 = "m2 (local peak)")[f],
-         levels = c("m1 (smooth)", "m2 (local peak)"))
-}
+fun_lab <- function(f) ifelse(f == "m1", "m1 (smooth)", "m2 (local peak)")
 
 method_lab <- function(m) {
-  m <- as.character(m)
-  out <- m
-  i <- startsWith(m, "BLK_K"); out[i] <- paste0("Block b = ", CFG$n / as.numeric(sub("BLK_K", "", m[i])))
-  i <- startsWith(m, "BUF_h"); out[i] <- paste0("Buffered h = ", sub("BUF_h", "", m[i]))
-  i <- startsWith(m, "NCV_h"); out[i] <- paste0("NCV h = ", sub("NCV_h", "", m[i]))
-  out[m == "NCV_auto"] <- "NCV-auto"
-  out
+  if (startsWith(m, "BLK_K")) return(paste("Block b =", CFG$n / as.numeric(sub("BLK_K", "", m))))
+  m <- sub("BUF_h", "Buffered h = ", m)
+  m <- sub("NCV_h", "NCV h = ", m)
+  sub("NCV_auto", "NCV-auto", m)
 }
 
-pick_rows <- function(res, best, extra = c("GCV", "NCV_auto")) {
-  key <- paste(best$fun, best$scen, best$method)
-  r <- res[as.character(res$method) %in% extra | paste(res$fun, res$scen, res$method) %in% key, ]
-  r$M <- ifelse(r$family %in% c("Block", "Buffered", "NCV"), paste0(r$family, " (best)"), r$family)
-  r$M <- factor(r$M, levels = c("GCV", "LOOCV", "Block (best)", "Buffered (best)", "NCV (best)", "NCV-auto"))
-  r
+# Keep some baseline methods and the best block, buffered and NCV of each setting
+keep_best <- function(d, best, baseline) {
+  is_best <- paste(d$fun, d$scen, d$method) %in% paste(best$fun, best$scen, best$method)
+  d <- d[d$method %in% baseline | is_best, ]
+  d$family <- factor(d$family, levels = names(cols))
+  d$scen <- scen_lab(d$scen)
+  d$fun <- fun_lab(d$fun)
+  d
 }
 
-# Numero totale di osservazioni rimosse dal training in ciascun fit:
-#   Block CV:    b
-#   Buffered CV: 40 + 2*h
-#   NCV:         2*h + 1
-gap_size <- function(family, par) {
-  ifelse(family == "Block", par,
-         ifelse(family == "Buffered", CFG$n / CFG$buf_K + 2 * par, 2 * par + 1))
-}
-
-
-# Figura 2: Esempio tipico su m1, GCV contro NCV
-# GCV e' una linea sottile disegnata sopra quella spessa di NCV: con errori i.i.d. le due
-# curve coincidono e cosi' restano visibili entrambe
-fig_example <- function(res, best, scens = c("iid", "ar06", "ar085"), fn = "m1") {
-  library(ggplot2)
-  B <- do.call(rbind, lapply(scens, function(sc) {
-    hb <- as.character(best$method[best$fun == fn & best$scen == sc & best$family == "NCV"])
-    a <- res[res$fun == fn & res$scen == sc & res$method == "GCV", ]
-    a <- a[order(a$rep), ]
-    z <- function(v) { s <- mad(v); if (s == 0) rep(0, length(v)) else abs(v - median(v)) / s }
-    j <- a$rep[which.min(z(log(a$ise_ratio)) + z(a$cov_own))]
-
-    d <- gen_data(fn, sc, j)
-    sp <- method_specs(nrow(d))
-    fit_gcv <- as.numeric(predict(fit_gam(d, "GCV.Cp")))
-    fit_ncv <- as.numeric(predict(fit_gam(d, "NCV", sp[[hb]]$nei)))
-
-    rbind(
-      data.frame(scen = sc, x = d$x, y = d$y, fit = d$f,     curve = "True function m1"),
-      data.frame(scen = sc, x = d$x, y = d$y, fit = fit_gcv, curve = "GCV"),
-      data.frame(scen = sc, x = d$x, y = d$y, fit = fit_ncv, curve = "NCV (best h)")
-    )
-  }))
-  B$S <- scen_lab(B$scen)
-  levels(B$S) <- sub("^AR\\(1\\), ", "AR(1), \u03c6 = ", levels(B$S))
-  B$curve <- factor(B$curve, levels = c("GCV", "NCV (best h)", "True function m1"))
-  pts <- B[!duplicated(B[, c("scen", "x")]), ]
-
-  ggplot(B, aes(x, fit)) +
-    geom_point(data = pts, aes(y = y), colour = "#c7c6c1", size = 0.45) +
-    geom_line(data = B[B$curve == "NCV (best h)", ],
-              aes(colour = curve, linetype = curve, linewidth = curve)) +
-    geom_line(data = B[B$curve == "GCV", ],
-              aes(colour = curve, linetype = curve, linewidth = curve)) +
-    geom_line(data = B[B$curve == "True function m1", ],
-              aes(colour = curve, linetype = curve, linewidth = curve)) +
-    scale_colour_manual(
-      values = c("True function m1" = INK, "GCV" = "#d63031", "NCV (best h)" = "#009e73"),
-      breaks = levels(B$curve), name = NULL
-    ) +
-    scale_linetype_manual(
-      values = c("True function m1" = "22", "GCV" = "solid", "NCV (best h)" = "solid"),
-      breaks = levels(B$curve), name = NULL
-    ) +
-    scale_linewidth_manual(
-      values = c("True function m1" = 0.6, "GCV" = 0.5, "NCV (best h)" = 1.5),
-      breaks = levels(B$curve), name = NULL
-    ) +
-    facet_wrap(~ S, nrow = 1) +
-    labs(x = "x", y = "y") +
-    theme_rep()
-}
-
-
-# Figura 3: Bias di lambda rispetto all'oracolo — pannelli grandi affiancati in orizzontale
-fig_lambda <- function(res, best) {
-  library(ggplot2)
-  r <- pick_rows(res, best, extra = c("GCV", "LOOCV", "NCV_auto"))
-  r$S <- factor(scen_lab(as.character(r$scen)), levels = rev(levels(scen_lab(names(SCEN)))))
-  r$F <- fun_lab(r$fun)
-
-  ggplot(r, aes(S, dlog10, fill = M)) +
-    geom_hline(yintercept = 0, colour = INK, linewidth = 0.55) +
-    geom_boxplot(outlier.size = 0.3, linewidth = 0.28, width = 0.78,
-                 position = position_dodge(0.84)) +
-    scale_fill_manual(values = MCOL, name = NULL) +
-    coord_flip(ylim = c(-5.5, 3.5)) +
-    facet_wrap(~ F, nrow = 1) +
-    labs(
-      x = NULL,
-      y = expression(log[10](hat(lambda) / lambda[oracle])),
-      subtitle = "Closer to the black line (0) is better   |   negative (< 0): undersmoothing,  positive (> 0): oversmoothing"
-    ) +
-    theme_rep(10) +
-    guides(fill = guide_legend(nrow = 1))
-}
-
-
-# Figura 6: Errore medio (ISE / ISE_oracle, media aritmetica + banda IC 95%) vs numero di punti rimossi
-fig_tradeoff <- function(summ) {
-  library(ggplot2)
+# Block, buffered and NCV with the number of points left out of each fit
+add_gap <- function(summ) {
   s <- summ[summ$family %in% c("Block", "Buffered", "NCV"), ]
-  s$gap <- gap_size(s$family, s$par)
-  s$lo_r <- pmax(1, s$ratio_or_mean - 1.96 * s$ratio_or_mcse)
-  s$hi_r <- s$ratio_or_mean + 1.96 * s$ratio_or_mcse
-  s$S <- scen_lab(s$scen)
-  s$F <- fun_lab(s$fun)
+  s$gap <- s$par                                          # block: b
+  i <- s$family == "Buffered"; s$gap[i] <- 40 + 2 * s$par[i]
+  i <- s$family == "NCV";      s$gap[i] <- 2 * s$par[i] + 1
+  s$scen <- scen_lab(s$scen)
+  s$fun <- fun_lab(s$fun)
+  s
+}
 
-  g <- summ[summ$method == "GCV", ]
-  g$S <- scen_lab(g$scen)
-  g$F <- fun_lab(g$fun)
+# Fig 2: GCV and NCV on three data sets (m1)
+fig_example <- function(best) {
+  # for each process, the replicate where GCV is closest to its median
+  # (looking at both ISE / oracle ISE and coverage)
+  reps <- c(iid = 80, ar06 = 66, ar085 = 116)
 
-  gap_ticks <- c(3, 6, 12, 25, 50, 100)
+  df <- NULL
+  for (sc in names(reps)) {
+    d <- gen_data("m1", sc, reps[sc])
+    h <- best$par[best$fun == "m1" & best$scen == sc & best$family == "NCV"]
+    d$gcv <- as.numeric(predict(fit_gam(d, "GCV.Cp")))
+    d$ncv <- as.numeric(predict(fit_gam(d, "NCV", nei_ncv(CFG$n, h))))
+    d$scen <- scen_lab(sc)
+    df <- rbind(df, d)
+  }
 
-  ggplot(s, aes(gap, ratio_or_mean, colour = family, fill = family)) +
-    geom_hline(data = g, aes(yintercept = ratio_or_mean),
-               colour = "#7f7e78", linetype = "22", linewidth = 0.45) +
-    geom_hline(yintercept = 1, colour = INK, linewidth = 0.35) +
-    geom_ribbon(aes(ymin = lo_r, ymax = hi_r), alpha = 0.16, colour = NA, show.legend = FALSE) +
-    geom_line(linewidth = 0.65) +
-    geom_point(size = 1.5) +
-    scale_x_log10(breaks = gap_ticks, labels = gap_ticks) +
+  ggplot(df, aes(x)) +
+    geom_point(aes(y = y), colour = "gray", size = 0.5) +
+    geom_line(aes(y = ncv, colour = "NCV (best h)"), linewidth = 1.2) +
+    geom_line(aes(y = gcv, colour = "GCV")) +
+    geom_line(aes(y = f, colour = "True function"), linetype = "dashed") +
+    scale_colour_manual(values = c("GCV" = "orange", "NCV (best h)" = "forestgreen",
+                                   "True function" = "black")) +
+    facet_wrap(~ scen) +
+    labs(x = "x", y = "y", colour = NULL)
+}
+
+# Fig 3: selected lambda / oracle lambda
+fig_lambda <- function(res, best) {
+  d <- keep_best(res, best, c("GCV", "LOOCV"))
+
+  ggplot(d, aes(dlog10, scen, colour = family)) +
+    geom_vline(xintercept = 0) +
+    geom_boxplot(outlier.size = 0.3) +
+    scale_y_discrete(limits = rev) +
+    scale_colour_manual(values = cols, labels = best_labels) +
+    facet_wrap(~ fun) +
+    labs(x = expression(log[10](hat(lambda) / lambda[oracle])), y = NULL, colour = NULL)
+}
+
+# Fig 6: ISE against the number of omitted points (band: 95% Monte Carlo interval)
+fig_tradeoff <- function(summ) {
+  s <- add_gap(summ)
+  s$lo <- s$ratio_or_mean - 1.96 * s$ratio_or_mcse
+  s$hi <- s$ratio_or_mean + 1.96 * s$ratio_or_mcse
+
+  gcv <- summ[summ$method == "GCV", ]
+  gcv$scen <- scen_lab(gcv$scen)
+  gcv$fun <- fun_lab(gcv$fun)
+
+  ggplot(s, aes(gap, ratio_or_mean, colour = family)) +
+    geom_hline(yintercept = 1) +
+    geom_hline(data = gcv, aes(yintercept = ratio_or_mean, colour = family), linetype = "dashed") +
+    geom_ribbon(aes(ymin = lo, ymax = hi, fill = family), alpha = 0.2, colour = NA,
+                show.legend = FALSE) +
+    geom_line() +
+    geom_point(size = 1) +
+    scale_x_log10() +
     scale_y_log10() +
-    scale_colour_manual(values = FAM_COL[c("Block", "Buffered", "NCV")], name = NULL) +
-    scale_fill_manual(values = FAM_COL[c("Block", "Buffered", "NCV")], guide = "none") +
-    facet_grid(S ~ F, scales = "free_y") +
-    labs(
-      x = "Number of points omitted from each training fit:  b (Block),  40 + 2h (Buffered),  2h + 1 (NCV)",
-      y = "Mean ISE / ISE_oracle across replicates (log scale; lower = closer to 1 is better)",
-      subtitle = "Solid line = arithmetic mean (+/- 95% MC band)   |   Dashed grey = GCV baseline   |   Black line (1) = oracle"
-    ) +
-    theme_rep(9)
+    scale_colour_manual(values = cols) +
+    scale_fill_manual(values = cols) +
+    facet_grid(scen ~ fun, scales = "free_y") +
+    labs(x = "Number of omitted points", y = "Mean ISE / oracle ISE", colour = NULL)
 }
 
+# Fig 8: lambda against the number of omitted points (band: first to third quartile)
+fig_lambda_gap <- function(summ) {
+  s <- add_gap(summ[summ$scen %in% c("iid", "ar06", "ma6", "ar085"), ])
 
-# Figura 8: Sostituisce il grafico teorico di Overleaf con la versione Monte Carlo chiara + bande IQR (25%--75%)
-fig_lambda_gap <- function(summ, scens = c("iid", "ar06", "ma6", "ar085")) {
-  library(ggplot2)
-  s <- summ[summ$family %in% c("Block", "Buffered", "NCV") & summ$scen %in% scens, ]
-  s$gap <- gap_size(s$family, s$par)
-  s$S <- scen_lab(s$scen)
-  s$F <- fun_lab(s$fun)
-
-  gap_ticks <- c(3, 6, 12, 25, 50, 100)
-
-  ggplot(s, aes(gap, dlog10, colour = family, fill = family)) +
-    geom_hline(yintercept = 0, colour = INK, linewidth = 0.45) +
-    geom_ribbon(aes(ymin = dlog10_q25, ymax = dlog10_q75),
-                alpha = 0.17, colour = NA, show.legend = FALSE) +
-    geom_line(linewidth = 0.65) +
-    geom_point(size = 1.6) +
-    scale_x_log10(breaks = gap_ticks, labels = gap_ticks) +
-    scale_colour_manual(values = FAM_COL[c("Block", "Buffered", "NCV")], name = NULL) +
-    scale_fill_manual(values = FAM_COL[c("Block", "Buffered", "NCV")], guide = "none") +
-    facet_grid(F ~ S) +
-    labs(
-      x = "Number of points omitted from each training fit:  b (Block),  40 + 2h (Buffered),  2h + 1 (NCV)",
-      y = expression(log[10](hat(lambda) / lambda[oracle])),
-      subtitle = "Mean selected lambda bias (shaded band = 25%--75% interquartile range across replicates; 0 = oracle)"
-    ) +
-    theme_rep(9.5)
+  ggplot(s, aes(gap, dlog10, colour = family)) +
+    geom_hline(yintercept = 0) +
+    geom_ribbon(aes(ymin = dlog10_q25, ymax = dlog10_q75, fill = family), alpha = 0.2,
+                colour = NA, show.legend = FALSE) +
+    geom_line() +
+    geom_point(size = 1) +
+    scale_x_log10() +
+    scale_colour_manual(values = cols) +
+    scale_fill_manual(values = cols) +
+    facet_grid(fun ~ scen) +
+    labs(x = "Number of omitted points",
+         y = expression(log[10](hat(lambda) / lambda[oracle])), colour = NULL)
 }
 
-
-# Figura 9: Curve esatte dei criteri su UNA SOLA RUN + evidenza del minimo locale di Block CV
-# b = 12: tra le repliche m1/ar085 in cui Block b = 40 si ferma su un lambda troppo piccolo, e' la
-# piu' vicina alla mediana per distanza da, ed eccesso su, il minimo globale (results/local_minima_raw.csv)
-fig_criteria <- function(fn = "m1", sc = "ar085", b = 12) {
-  library(ggplot2)
-  d <- gen_data(fn, sc, b)
-  n <- nrow(d)
+# Fig 9: CV criteria on one data set (m1, AR(1) with 0.85, replicate 12)
+# Block CV with b = 40 has a local minimum here and mgcv stops there
+fig_criteria <- function() {
+  d <- gen_data("m1", "ar085", 12)
+  n <- CFG$n
   P <- get_matrices(fit_gam(d, "GCV.Cp"))
-  rho <- seq(-2.3, 16, by = 0.1)
-  sp <- method_specs(n)
+  rho <- seq(-2.3, 16, by = 0.1)     # log(lambda)
 
-  ise <- sapply(rho, function(r) mean((fhat_lambda(P, d$y, exp(r)) - d$f)^2))
-  gcv <- sapply(rho, function(r) {
-    H <- hat_matrix(P, exp(r))
-    n * sum((d$y - H %*% d$y)^2) / (n - sum(diag(H)))^2
-  })
+  ise <- gcv <- numeric(length(rho))
+  for (j in 1:length(rho)) {
+    H <- hat_matrix(P, exp(rho[j]))
+    fhat <- H %*% d$y
+    ise[j] <- mean((fhat - d$f)^2)
+    gcv[j] <- n * sum((d$y - fhat)^2) / (n - sum(diag(H)))^2
+  }
 
-  cur <- list(
-    "ISE (truth)"    = ise,
-    "GCV"            = gcv,
-    "Block b = 40"   = crit_exact(P, d$y, sp$BLK_K10$nei, rho),
-    "Buffered h = 6" = crit_exact(P, d$y, sp$BUF_h6$nei, rho),
-    "NCV h = 6"      = crit_exact(P, d$y, sp$NCV_h6$nei, rho),
-    "NCV h = 24"     = crit_exact(P, d$y, sp$NCV_h24$nei, rho)
-  )
+  nei <- list("Block b = 40"   = nei_block(n, 10),
+              "Buffered h = 6" = nei_block(n, 10, 6),
+              "NCV h = 6"      = nei_ncv(n, 6),
+              "NCV h = 24"     = nei_ncv(n, 24))
+  crit <- list("ISE" = ise, "GCV" = gcv)
+  lambda <- c("GCV" = fit_gam(d, "GCV.Cp")$sp[[1]])
+  for (m in names(nei)) {
+    crit[[m]] <- crit_exact(P, d$y, nei[[m]], rho)
+    lambda[m] <- fit_gam(d, "NCV", nei[[m]])$sp[[1]]
+  }
 
-  df <- do.call(rbind, lapply(names(cur), function(nm) {
-    v <- log(cur[[nm]])
-    data.frame(curve = nm, l = rho / log(10), v = (v - min(v)) / (max(v) - min(v)))
-  }))
-  df$curve <- factor(df$curve, levels = names(cur))
-  mins <- do.call(rbind, lapply(split(df, df$curve), function(q) q[which.min(q$v), ]))
+  # log of each criterion, rescaled to [0, 1]
+  df <- NULL
+  selected <- NULL
+  for (m in names(crit)) {
+    v <- log(crit[[m]])
+    v <- (v - min(v)) / (max(v) - min(v))
+    df <- rbind(df, data.frame(curve = m, l = rho / log(10), v = v))
+    if (m != "ISE") {
+      v_sel <- approx(rho, v, log(lambda[[m]]))$y
+      selected <- rbind(selected, data.frame(curve = m, l = log10(lambda[[m]]), v = v_sel))
+    }
+  }
 
-  map <- c("GCV" = "GCV", "Block b = 40" = "BLK_K10", "Buffered h = 6" = "BUF_h6",
-           "NCV h = 6" = "NCV_h6", "NCV h = 24" = "NCV_h24")
-  mgcv_pts <- do.call(rbind, lapply(names(map), function(nm) {
-    s <- sp[[map[[nm]]]]
-    lam <- fit_gam(d, s$method, s$nei)$sp[[1]]
-    q <- df[df$curve == nm, ]
-    l_mgcv <- log10(lam)
-    v_mgcv <- approx(q$l, q$v, xout = l_mgcv, rule = 2)$y
-    data.frame(curve = factor(nm, levels = names(cur)), l = l_mgcv, v = v_mgcv)
-  }))
+  curve_cols <- c("ISE" = "black", "GCV" = "orange", "Block b = 40" = "blue",
+                  "Buffered h = 6" = "red", "NCV h = 6" = "green", "NCV h = 24" = "forestgreen")
 
-  blk_pt  <- mgcv_pts[mgcv_pts$curve == "Block b = 40", ]
-  blk_min <- mins[mins$curve == "Block b = 40", ]
-  cols <- c("ISE (truth)" = INK, "GCV" = "#8a8983", "Block b = 40" = "#257de0",
-            "Buffered h = 6" = "#f47230", "NCV h = 6" = "#00b894", "NCV h = 24" = "#008a17")
-
+  # cross: global minimum, dot: lambda selected by mgcv
   ggplot(df, aes(l, v, colour = curve)) +
-    geom_line(linewidth = 0.65) +
-    geom_point(data = mins, shape = 4, size = 2.7, stroke = 1.05) +
-    geom_point(data = mgcv_pts, aes(fill = curve), shape = 21, size = 2.4,
-               colour = "white", stroke = 0.55, show.legend = FALSE) +
-    annotate("segment",
-             x = blk_pt$l, y = 0.62, xend = blk_pt$l, yend = blk_pt$v + 0.04,
-             colour = "#257de0", linewidth = 0.45,
-             arrow = arrow(length = grid::unit(0.14, "cm"))) +
-    annotate("text", x = blk_pt$l, y = 0.70,
-             label = "mgcv stops here\n(Block b = 40)", colour = "#1b5fad", size = 2.8) +
-    annotate("segment",
-             x = blk_min$l, y = 0.27, xend = blk_min$l, yend = 0.04,
-             colour = "#257de0", linewidth = 0.45,
-             arrow = arrow(length = grid::unit(0.14, "cm"))) +
-    annotate("text", x = blk_min$l, y = 0.34,
-             label = "global minimum\n(Block b = 40)", colour = "#1b5fad", size = 2.8) +
-    scale_colour_manual(values = cols, name = NULL) +
-    scale_fill_manual(values = cols, guide = "none") +
-    labs(
-      x = expression(log[10]~lambda),
-      y = "log criterion, rescaled to [0, 1]",
-      caption = "Cross (x) = global minimum on grid   |   Filled dot = lambda selected by mgcv"
-    ) +
-    theme_rep() +
-    guides(colour = guide_legend(nrow = 1))
+    geom_line() +
+    geom_point(data = df[df$v == 0, ], shape = 4, size = 3) +
+    geom_point(data = selected, size = 2) +
+    scale_colour_manual(values = curve_cols, breaks = names(curve_cols)) +
+    labs(x = expression(log[10](lambda)), y = "Rescaled log criterion", colour = NULL)
 }
 
-
-# Figura 10: Copertura empirica 95% con SIMBOLI DIVERSI per ciascun metodo
+# Fig 10: coverage with two covariance estimators and the same lambda
+# (buffered is not shown because it is very close to block)
 fig_coverage <- function(summ, best) {
-  library(ggplot2)
-  a <- summ[summ$method %in% c("GCV", "NCV_auto"), ]
-  a$M <- ifelse(a$method == "GCV", "GCV", "NCV-auto")
-  b <- best
-  b$M <- paste0(b$family, " (best)")
+  d <- keep_best(summ, best, "GCV")
+  d <- d[d$family != "Buffered", ]
+  d$family <- factor(best_labels[as.character(d$family)], levels = best_labels)
 
-  d <- rbind(a[, c("fun", "scen", "M", "cov_own", "cov_wood")],
-             b[, c("fun", "scen", "M", "cov_own", "cov_wood")])
-  L <- rbind(
-    data.frame(d[, 1:3], cov = d$cov_own,  V = "Standard errors returned by mgcv"),
-    data.frame(d[, 1:3], cov = d$cov_wood, V = sprintf("Neighbourhood covariance (h = %d, same lambda)", CFG$se_h))
-  )
-  L$S <- factor(scen_lab(L$scen), levels = rev(levels(scen_lab(names(SCEN)))))
-  L$F <- fun_lab(L$fun)
-  L$M <- factor(L$M, levels = names(MSHAPE))
-  L$V <- factor(L$V, levels = unique(L$V))
-
-  ggplot(L, aes(cov, S, colour = M, shape = M)) +
-    geom_vline(xintercept = 0.95, linetype = "22", colour = INK, linewidth = 0.45) +
-    geom_point(size = 2.3, stroke = 0.9, position = position_dodge(width = 0.62)) +
-    scale_colour_manual(values = MCOL[names(MSHAPE)], name = NULL) +
-    scale_shape_manual(values = MSHAPE, name = NULL) +
-    scale_x_continuous(limits = c(0.25, 1.0)) +
-    facet_grid(F ~ V) +
-    labs(
-      x = "Mean pointwise coverage (nominal level = 0.95, dashed vertical line)",
-      y = NULL
-    ) +
-    theme_rep() +
-    guides(colour = guide_legend(nrow = 1), shape = guide_legend(nrow = 1))
+  ggplot(d, aes(y = scen)) +
+    geom_vline(xintercept = 0.95, linetype = "dashed") +
+    geom_point(aes(cov_std, shape = "Independent errors")) +
+    geom_point(aes(cov_wood, shape = "Neighbourhood covariance (h = 24)")) +
+    scale_y_discrete(limits = rev) +
+    scale_shape_manual(values = c(1, 16)) +
+    facet_grid(fun ~ family) +
+    labs(x = "Mean pointwise coverage", y = NULL, shape = NULL)
 }
 
-
-# Figura 12: ISE / ISE_oracle su scala log (con pallino bianco sulla media aritmetica)
+# Fig 12: ISE / oracle ISE, the white diamonds are the means
 fig_best <- function(res, best) {
-  library(ggplot2)
-  r <- pick_rows(res, best, extra = c("GCV", "NCV_auto"))
-  r$S <- factor(scen_lab(as.character(r$scen)), levels = rev(levels(scen_lab(names(SCEN)))))
-  r$F <- fun_lab(r$fun)
+  d <- keep_best(res, best, "GCV")
+  means <- aggregate(ise_ratio ~ family + scen + fun, data = d, FUN = mean)
 
-  ggplot(r, aes(S, ise_ratio, fill = M)) +
-    geom_hline(yintercept = 1, colour = INK, linewidth = 0.55) +
-    geom_boxplot(outlier.size = 0.25, linewidth = 0.28, width = 0.78,
-                 position = position_dodge(0.84)) +
-    stat_summary(aes(group = M), fun = function(v) log10(mean(10^v)),
-                 geom = "point", shape = 23, size = 1.3,
-                 fill = "white", colour = INK, stroke = 0.35,
-                 position = position_dodge(0.84), show.legend = FALSE) +
-    scale_y_log10(breaks = c(1, 2, 5, 10, 20)) +
-    coord_flip(ylim = c(1, 25)) +
-    scale_fill_manual(values = MCOL, name = NULL) +
-    facet_wrap(~ F, nrow = 1) +
-    labs(
-      x = NULL,
-      y = "ISE / ISE_oracle (log scale)",
-      subtitle = "Closer to the black line (1) is better   |   white diamond = arithmetic mean,  'best' = lowest mean ISE / ISE_oracle"
-    ) +
-    theme_rep(10) +
-    guides(fill = guide_legend(nrow = 1))
+  ggplot(d, aes(ise_ratio, scen, colour = family)) +
+    geom_vline(xintercept = 1) +
+    geom_boxplot(outlier.size = 0.3) +
+    geom_point(data = means, aes(group = family), position = position_dodge(0.75),
+               shape = 23, fill = "white", colour = "black", size = 1.2) +
+    scale_x_log10() +
+    scale_y_discrete(limits = rev) +
+    scale_colour_manual(values = cols, labels = best_labels) +
+    facet_wrap(~ fun) +
+    labs(x = "ISE / oracle ISE", y = NULL, colour = NULL)
 }
 
+save_fig <- function(name, p, w, h) {
+  dir.create(CFG$fig_dir, showWarnings = FALSE)
+  ggsave(file.path(CFG$fig_dir, paste0(name, ".pdf")), p, width = w, height = h)
+  ggsave(file.path(CFG$fig_dir, paste0(name, ".png")), p, width = w, height = h)
+}
 
 save_all_figures <- function(res, summ, best) {
-  save_fig("fig02_example",    fig_example(res, best), h = 3.0, w = 7.2)
-  save_fig("fig03_lambda",     fig_lambda(res, best),  h = 5.0, w = 8.6)
-  save_fig("fig06_tradeoff",   fig_tradeoff(summ),     h = 8.6, w = 7.2)
-  save_fig("fig08_lambda_gap", fig_lambda_gap(summ),   h = 4.3, w = 7.8)
-  save_fig("fig09_criteria",   fig_criteria(),         h = 3.5, w = 6.8)
-  save_fig("fig10_coverage",   fig_coverage(summ, best), h = 5.2, w = 7.2)
-  save_fig("fig12_ise_oracle", fig_best(res, best),    h = 5.0, w = 8.6)
+  save_fig("fig02_example", fig_example(best), 7, 3)
+  save_fig("fig03_lambda", fig_lambda(res, best), 8, 6)
+  save_fig("fig06_tradeoff", fig_tradeoff(summ), 7, 9)
+  save_fig("fig08_lambda_gap", fig_lambda_gap(summ), 8, 4.5)
+  save_fig("fig09_criteria", fig_criteria(), 7, 4)
+  save_fig("fig10_coverage", fig_coverage(summ, best), 7, 5)
+  save_fig("fig12_ise_oracle", fig_best(res, best), 8, 6)
 }

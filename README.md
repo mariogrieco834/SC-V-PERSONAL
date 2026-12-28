@@ -1,92 +1,63 @@
-# Cross-validation for smoothing splines with temporally dependent errors
+# Cross-validation for smoothing splines with dependent errors
 
 MATH 517 Statistical Computation and Visualisation, EPFL, Project 3.
 Matteo Barbone, Niccolò Delussu, Mario Grieco.
 
-With serially correlated errors, standard cross-validation chooses a smoothing parameter that is far too small. This repository contains the simulation study that compares three remedies on the same data sets:
+When the errors are positively correlated, standard cross-validation chooses a smoothing parameter that is too small. We compare by simulation three alternatives:
 
-- **Block CV**: contiguous folds of `b` points, `b` in {10, 20, 40, 80, 100};
-- **Buffered CV**: 10 blocks of 40 points, with `h` more points removed on each side of the predicted block, `h` in {2, 6, 12, 24, 40} (`h = 0` is Block CV with `b = 40`);
-- **Neighbourhood CV (NCV)** (Wood, 2024): each point is predicted from a fit that omits it and its `h` neighbours on each side, `h` in {1, 2, 6, 12, 24, 40}, plus **NCV-auto**, which chooses `h` from the residuals.
+- Block CV: `b` consecutive points are left out together, `b` = 10, 20, 40, 80, 100.
+- Buffered CV: 10 blocks of 40 points, and `h` more points are left out on each side, `h` = 2, 6, 12, 24, 40. With `h = 0` it is block CV with `b = 40`.
+- Neighbourhood CV (NCV, Wood 2024): each point is predicted without its `h` neighbours on each side, `h` = 1, 2, 6, 12, 24, 40. The code also runs NCV-auto, where `h` is chosen from the residuals.
 
-GCV is the benchmark, LOOCV is a further baseline, and the oracle smoothing parameter (minimum integrated squared error) is the reference.
+We also run GCV (our benchmark) and LOOCV. The reference is the oracle lambda, which minimises the ISE.
 
-## Repository structure
+## Files
 
-| Path | Content |
-|---|---|
-| `scripts/main.R` | Data generation, cross-validation schemes, Monte Carlo study, summaries; entry point |
-| `scripts/local_minima.R` | Post-processing: selections far from the global minimum of the criterion, boundary effect in NCV |
-| `R/config.R` | Simulation settings, error processes, target functions, method names |
-| `R/figures.R` | Figures of the report |
-| `R/tables.R` | LaTeX tables of the report |
-| `results/` | Summary CSV files and LaTeX tables |
-| `figs/` | Figures (PDF and PNG) |
-
-## Requirements
-
-- R ≥ 4.3 with the packages `mgcv` and `ggplot2` (`parallel` ships with R):
-  ```r
-  install.packages(c("mgcv", "ggplot2"))
-  ```
-- A graphics device with Cairo support, used for the PDF figures (`capabilities("cairo")` must be `TRUE`).
-
-The reported results were obtained with R 4.3.2 and `mgcv` 1.9-0.
-
-**Note on `mgcv` versions.** The fields of the `nei` argument are called `k, m, i, mi` up to `mgcv` 1.9-1 and `a, ma, d, md` in later versions. With the wrong names `gam()` gives no error: it ignores the neighbourhoods and falls back to LOOCV. `fit_gam()` therefore passes both sets of names. As a quick check, the NCV and Block rows of `summary_main.csv` must differ from the LOOCV rows.
+- `scripts/main.R`: simulation, summaries, tables and figures
+- `scripts/local_minima.R`: local minima of the CV criteria and boundary effect in NCV
+- `R/config.R`: parameters, error processes and true functions
+- `R/figures.R`, `R/tables.R`: figures and LaTeX tables
+- `results/`, `figs/`: output
 
 ## How to run
 
-From the repository root:
+You need R (at least 4.3) with `mgcv` and `ggplot2`. We used R 4.3.2 and mgcv 1.9-0. From the main folder:
 
 ```bash
 Rscript scripts/main.R
+Rscript scripts/local_minima.R
 ```
 
-Use `Rscript` rather than `source()`: the study only starts when the script is run directly. Two flags at the end of `scripts/main.R` select what is run:
+The first script takes about 35 minutes on 15 cores, the second about 10 minutes. `main.R` has to be run with `Rscript`, because with `source()` it only loads the functions.
 
-| Flag | What it does | Time |
-|---|---|---|
-| `RUN_MAIN` | Monte Carlo study: 9 error processes × 2 functions × 200 replicates, 19 methods on the same data | about 35 min on 15 cores |
-| `RUN_REPORT` | Summary CSV files, LaTeX tables and figures, from the files in `results/sim/` | much shorter |
+The simulation saves one file for each function and error process in `results/sim/` and skips the ones already there. So if these files exist, `main.R` only makes the tables and figures again. If you change the simulation, delete `results/sim/` first.
 
-`RUN_MAIN` saves one file per function and error process in `results/sim/` and skips those that already exist, so an interrupted run can be restarted. With all 18 files in place, the command only rebuilds summaries, tables and figures. Delete `results/sim/` after changing the simulation code. The number of cores is set in `CFG$n_cores` (default: all but one).
+Be careful with the version of `mgcv`: the names inside the `nei` argument changed after 1.9-1. With the wrong names `gam()` gives no error and just does LOOCV. In `fit_gam()` we pass both sets of names.
 
-The table on local minima and the boundary diagnosis are produced from `results/raw_main.csv` with `Rscript scripts/local_minima.R` (about 10 min on one core).
+## Simulation
 
-## Outputs
+- Model: `y_i = m(x_i) + e_i` with `n = 400` equally spaced points in [0, 1], fitted with `s(x, k = 40, bs = "cr")`.
+- Functions: `m1(x) = 2.5 sin(4πx) exp(-2x)` and `m2(x) = sin(2πx) + 1.5 exp(-100 (x - 0.6)^2)`.
+- Errors: i.i.d., AR(1) with φ = 0.3, 0.6, 0.85, -0.5, MA(1), MA(6), AR(2) and ARMA(1,1). The coefficients are in `R/config.R`. The standard deviation is always 0.6.
+- 200 replicates. Replicate `b` uses seed `b`, so all the methods are compared on the same data.
 
-| File | Content | In Git |
-|---|---|---|
-| `results/sim/main_<function>_<process>.rds` | One row per replicate and method (18 files) | no |
-| `results/raw_main.csv` | The same rows in a single file (68,400 rows) | no |
-| `results/summary_main.csv` | Averages per function, error process and method | yes |
-| `results/best_of_family.csv` | Best Block, Buffered and NCV member per setting (lowest mean ISE / oracle ISE) | yes |
-| `results/local_minima.csv` | Percentage of non-global selections and mean ISE with mgcv and global minima, by function and method | yes |
-| `results/local_minima_raw.csv` | The same information for each data set and method | no |
-| `results/boundary_effect.csv` | Contribution of the boundary points to the NCV criterion | yes |
-| `results/tables/*.tex` | LaTeX tables | yes |
-| `figs/*.pdf`, `figs/*.png` | Figures | yes |
+## Results
 
-Rebuilding the figures requires `results/sim/`, which is excluded by `.gitignore`: copy it from a machine where the study was run, or run the study again.
+- `raw_main.csv`: one row for each replicate and method (not in Git)
+- `summary_main.csv`: means for each function, error process and method
+- `best_of_family.csv`: best block, buffered and NCV in each setting
+- `local_minima.csv`, `boundary_effect.csv`: output of `local_minima.R`
+- `tables/`: LaTeX tables
 
 | Figure | Content |
 |---|---|
-| `fig02_example` | Fitted curves on a typical replicate, GCV against NCV |
-| `fig03_lambda` | Selected λ relative to the oracle λ |
-| `fig06_tradeoff` | ISE relative to the oracle against the number of omitted points |
-| `fig08_lambda_gap` | Selected λ relative to the oracle against the number of omitted points |
-| `fig09_criteria` | Exact criteria on a single replicate (m1, AR(1) with φ = 0.85, replicate 12), with a local minimum |
-| `fig10_coverage` | Pointwise coverage of 95% intervals |
-| `fig12_ise_oracle` | ISE relative to the oracle, best member of each family |
-
-## Design in brief
-
-- Model `y_i = m(x_i) + e_i`, `x_i = (i - 1) / (n - 1)`, `n = 400`; penalised cubic regression spline `s(x, k = 40, bs = "cr")`.
-- Functions: `m1(x) = 2.5 sin(4πx) exp(-2x)`, `m2(x) = sin(2πx) + 1.5 exp(-100 (x - 0.6)^2)`.
-- Errors: i.i.d.; AR(1) with φ in {0.3, 0.6, 0.85, -0.5}; MA(1) with θ = 0.8; MA(6) with θ = (0.8, 0.65, 0.5, 0.35, 0.2, 0.1); AR(2) with φ = (0.5, 0.3); ARMA(1,1) with φ = 0.6, θ = 0.4. The marginal standard deviation is 0.6 in every case.
-- Replicate `b` uses seed `b`, and the same innovations are shared by all processes, functions and methods, so all comparisons are paired.
-- Performance: integrated squared error relative to the oracle and to GCV, log10 ratio of the selected λ to the oracle λ, effective degrees of freedom and pointwise coverage of nominal 95% intervals.
+| `fig02_example` | GCV and NCV fits on three data sets |
+| `fig03_lambda` | selected lambda / oracle lambda |
+| `fig06_tradeoff` | ISE against the number of omitted points |
+| `fig08_lambda_gap` | selected lambda against the number of omitted points |
+| `fig09_criteria` | CV criteria on one data set, with a local minimum |
+| `fig10_coverage` | coverage of the 95% intervals with two covariance estimators |
+| `fig12_ise_oracle` | ISE / oracle ISE for the best of each family |
 
 ## References
 

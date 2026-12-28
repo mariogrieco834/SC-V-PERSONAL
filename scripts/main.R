@@ -1,12 +1,6 @@
-## =============================================================================
-## scripts/main.R
-## MATH 517, Project 3: cross-validation for smoothing splines with temporally
-## dependent errors. Joint study of Block CV, Buffered CV and Neighbourhood CV.
-## Authors: Matteo Barbone, Niccolo Delussu, Mario Grieco
-##
-## Run from the project root:
-##   Rscript scripts/main.R
-## =============================================================================
+# MATH 517, Project 3: cross-validation for smoothing splines with dependent errors
+# Matteo Barbone, Niccolo Delussu, Mario Grieco
+# Run from the project root: Rscript scripts/main.R
 
 library(mgcv)
 library(parallel)
@@ -15,52 +9,51 @@ source("R/config.R")
 source("R/figures.R")
 source("R/tables.R")
 
-## ---- 1. Data generation -----------------------------------------------------
-
-## Rescaling factor so that Var(eps_t) = sigma_eps^2 for every ARMA scenario
-sigma_eta <- function(ar, ma, sigma_eps) {
-  if (length(ar) + length(ma) == 0) return(sigma_eps)
+# sd of the innovations such that the errors have sd 0.6
+sigma_eta <- function(ar, ma) {
+  if (length(ar) + length(ma) == 0) return(CFG$sigma_eps)
   psi <- ARMAtoMA(ar = ar, ma = ma, lag.max = 1000)
-  sigma_eps / sqrt(1 + sum(psi^2))
+  CFG$sigma_eps / sqrt(1 + sum(psi^2))
 }
 
-## Construction of ARMA errors from white noise z
+# ARMA process from the white noise z
 arma_filter <- function(z, ar, ma) {
-  p <- length(ar); q <- length(ma)
+  p <- length(ar)
+  q <- length(ma)
+  N <- length(z)
+
+  # MA part
   u <- z
   if (q > 0) {
     u[1:q] <- 0
-    for (t in (q + 1):length(z)) u[t] <- z[t] + sum(ma * z[(t - 1):(t - q)])
+    for (t in (q + 1):N) u[t] <- z[t] + sum(ma * z[(t - 1):(t - q)])
   }
   if (p == 0) return(u)
-  e <- numeric(length(z))
-  for (t in seq_along(z)) {
+
+  # AR part
+  e <- u
+  for (t in 2:N) {
     k <- min(p, t - 1)
-    e[t] <- u[t] + if (k > 0) sum(ar[1:k] * e[(t - 1):(t - k)]) else 0
+    e[t] <- u[t] + sum(ar[1:k] * e[(t - 1):(t - k)])
   }
   e
 }
 
-## Error generation with marginal sd correction and burn-in removal
-gen_errors <- function(n, scen_id, z, sigma_eps = CFG$sigma_eps, burn = CFG$burn) {
-  sc <- SCEN[[scen_id]]
-  e  <- arma_filter(z, sc$ar, sc$ma) * sigma_eta(sc$ar, sc$ma, sigma_eps)
-  e[(burn + 1):(burn + n)]
-}
-
-## Data generation (common random numbers across scenarios/functions for each b)
-gen_data <- function(fun_id, scen_id, b, n = CFG$n) {
+# Replicate b always uses seed b, so all scenarios share the same noise
+gen_data <- function(fn, sc, b) {
+  n <- CFG$n
+  ar <- SCEN[[sc]]$ar
+  ma <- SCEN[[sc]]$ma
   set.seed(b)
   z <- rnorm(n + CFG$burn)
+  e <- arma_filter(z, ar, ma) * sigma_eta(ar, ma)
   x <- seq(0, 1, length.out = n)
-  f <- FUNS[[fun_id]](x)
-  data.frame(x = x, f = f, y = f + gen_errors(n, scen_id, z))
+  f <- FUNS[[fn]](x)
+  data.frame(x = x, f = f, y = f + e[-(1:CFG$burn)])
 }
 
-## ---- 2. Cross-validation schemes as neighbourhood structures ----------------
-
-## Point-wise NCV: predict i from a fit without {i-h, ..., i+h}
-## Directly from the mgcv NCV documentation (nei.cor)
+# NCV: point i is predicted without the points from i-h to i+h
+# (from the example in the mgcv help page of NCV)
 nei_ncv <- function(n, h) {
   if (h == 0) return(NULL)
   nei <- list(md = 1:n, d = 1:n)
@@ -72,148 +65,132 @@ nei_ncv <- function(n, h) {
   nei
 }
 
-## Contiguous blocks: predict block k from a fit without the block and h points on each side.
-## h = 0 is Block CV with K folds; K = 10 and h > 0 is Buffered CV.
-## Same implementation as make_nei_kfold in NCV documentation
+# Block CV with K blocks. With h > 0 also h points on each side of the block
+# are left out (buffered CV)
 nei_block <- function(n, K, h = 0) {
-  folds <- cut(1:n, breaks = K, labels = FALSE)
-  d_list <- vector("list", K)
-  a_list <- vector("list", K)
+  b <- n / K
+  a <- ma <- c()
   for (k in 1:K) {
-    val_idx <- which(folds == k)
-    drop_idx <- max(1, min(val_idx) - h):min(n, max(val_idx) + h)
-    d_list[[k]] <- val_idx
-    a_list[[k]] <- drop_idx
+    first <- (k - 1) * b + 1
+    last <- k * b
+    a <- c(a, max(1, first - h):min(n, last + h))
+    ma <- c(ma, length(a))
   }
-  list(
-    d  = unlist(d_list),
-    md = cumsum(lengths(d_list)),
-    a  = unlist(a_list),
-    ma = cumsum(lengths(a_list))
-  )
+  list(d = 1:n, md = (1:K) * b, a = a, ma = ma)
 }
 
-## Method table: name, family, parameter, mgcv method, neighbourhood structure
+# List of all the methods
 method_specs <- function(n) {
   sp <- list()
-  add <- function(name, family, par, method, nei) {
-    sp[[name]] <<- list(family = family, par = par, method = method, nei = nei)
+  sp$GCV <- list(family = "GCV", par = NA, method = "GCV.Cp", nei = NULL)
+  sp$LOOCV <- list(family = "LOOCV", par = 0, method = "NCV", nei = NULL)
+  for (K in CFG$block_K) {
+    sp[[paste0("BLK_K", K)]] <- list(family = "Block", par = n / K, method = "NCV",
+                                     nei = nei_block(n, K))
   }
-  add("GCV",   "GCV",   NA, "GCV.Cp", NULL)
-  add("LOOCV", "LOOCV", 0,  "NCV",    NULL)
-  for (K in CFG$block_K) add(paste0("BLK_K", K), "Block",    n / K, "NCV", nei_block(n, K, 0))
-  for (h in CFG$buf_h)   add(paste0("BUF_h", h), "Buffered", h,     "NCV", nei_block(n, CFG$buf_K, h))
-  for (h in CFG$ncv_h)   add(paste0("NCV_h", h), "NCV",      h,     "NCV", nei_ncv(n, h))
+  for (h in CFG$buf_h) {
+    sp[[paste0("BUF_h", h)]] <- list(family = "Buffered", par = h, method = "NCV",
+                                     nei = nei_block(n, CFG$buf_K, h))
+  }
+  for (h in CFG$ncv_h) {
+    sp[[paste0("NCV_h", h)]] <- list(family = "NCV", par = h, method = "NCV",
+                                     nei = nei_ncv(n, h))
+  }
   sp
 }
 
-## ---- 3. Fitting, linear smoother and exact CV criterion ---------------------
-
 fit_gam <- function(dat, method, nei = NULL, sp = NULL) {
-  # mgcv <= 1.9-1 usa k, m, i, mi; le versioni successive a, ma, d, md
-  if (!is.null(nei))
+  # the names in nei changed after mgcv 1.9-1 (k, m, i, mi became a, ma, d, md), so we pass both.
+  # With the wrong names gam gives no error and just does LOOCV
+  if (!is.null(nei)) {
     nei <- c(nei, list(k = nei$a, m = nei$ma, i = nei$d, mi = nei$md))
+  }
   gam(y ~ s(x, k = CFG$k_basis, bs = "cr"), data = dat,
       method = method, sp = sp, nei = nei,
       control = gam.control(ncv.threads = 1))
 }
 
+# Matrices of the penalised regression: X, S (penalty) and X'X
 get_matrices <- function(mod) {
   X <- predict(mod, type = "lpmatrix")
   S <- matrix(0, ncol(X), ncol(X))
-  S[-1, -1] <- mod$smooth[[1]]$S[[1]]
+  S[-1, -1] <- mod$smooth[[1]]$S[[1]]    # the intercept is not penalised
   list(X = X, S = S, XtX = t(X) %*% X)
 }
 
 fhat_lambda <- function(P, y, lambda) {
-  A <- P$XtX + lambda * P$S
-  b <- t(P$X) %*% y
-  beta <- solve(A, b)
+  beta <- solve(P$XtX + lambda * P$S, t(P$X) %*% y)
   as.numeric(P$X %*% beta)
 }
 
 hat_matrix <- function(P, lambda) {
-  A <- P$XtX + lambda * P$S
-  P$X %*% solve(A, t(P$X))
+  P$X %*% solve(P$XtX + lambda * P$S, t(P$X))
 }
 
+# Standard errors assuming independent errors
 se_standard <- function(P, y, lambda) {
   A_inv <- solve(P$XtX + lambda * P$S)
   fhat <- fhat_lambda(P, y, lambda)
-
   edf <- sum(diag(A_inv %*% P$XtX))
   sigma2 <- sum((y - fhat)^2) / (length(y) - edf)
-
-  V <- sigma2 * A_inv
-  se <- sqrt(diag(P$X %*% V %*% t(P$X)))
-  list(fit = fhat, se = se, edf = edf)
+  sqrt(diag(P$X %*% (sigma2 * A_inv) %*% t(P$X)))
 }
 
+# lambda with the smallest ISE: grid search, then optimize
 oracle <- function(P, dat, rho_ref) {
-  ise <- function(rho) {
-    fhat <- fhat_lambda(P, dat$y, exp(rho))
-    mean((fhat - dat$f)^2)
-  }
-
+  ise <- function(rho) mean((fhat_lambda(P, dat$y, exp(rho)) - dat$f)^2)
   grid <- seq(rho_ref - 12, rho_ref + 12, by = 0.25)
-  values <- sapply(grid, ise)
-  best <- which.min(values)
-  opt <- optimize(ise, c(grid[best] - 0.25, grid[best] + 0.25))
-
+  best <- grid[which.min(sapply(grid, ise))]
+  opt <- optimize(ise, c(best - 0.25, best + 0.25))
   list(lambda = exp(opt$minimum), ise = opt$objective)
 }
 
-## NCV-auto rule:
-## Fit an AR(p) model (p <= 10 by AIC) to the pilot NCV residuals, compute its
-## theoretical ACF, and pick the last lag before |ACF| drops below thr.
-choose_h <- function(res, thr = CFG$auto_thr, hmax = CFG$auto_max) {
+# NCV-auto: fit an AR model to the residuals and take the last lag before
+# its ACF goes below the threshold
+choose_h <- function(res) {
   fit <- ar(res, order.max = 10)
   if (fit$order == 0) return(0)
-
-  rho <- ARMAacf(ar = fit$ar, lag.max = hmax + 1)[-1]
-  for (h in 0:hmax) {
-    if (abs(rho[h + 1]) < thr) return(h)
-  }
-  hmax
+  rho <- ARMAacf(ar = fit$ar, lag.max = CFG$auto_max + 1)[-1]
+  small <- which(abs(rho) < CFG$auto_thr)
+  if (length(small) == 0) return(CFG$auto_max)
+  min(small) - 1
 }
 
-## Exact CV criteria without refitting (used by fig_criteria in R/figures.R)
+# CV residuals are G %*% y, so the criterion can be computed without refitting
 G_matrix <- function(H, nei) {
-  n <- nrow(H); IH <- diag(n) - H
-  if (is.null(nei)) return(IH / (1 - diag(H)))
-  sa <- c(1, head(nei$ma, -1) + 1); sd_ <- c(1, head(nei$md, -1) + 1)
-  G <- matrix(0, length(nei$d), n); row <- 0
-  for (k in seq_along(nei$ma)) {
-    a <- nei$a[sa[k]:nei$ma[k]]; d <- nei$d[sd_[k]:nei$md[k]]
-    Minv <- solve(IH[a, a, drop = FALSE])
-    G[row + seq_along(d), ] <- Minv[match(d, a), , drop = FALSE] %*% IH[a, , drop = FALSE]
-    row <- row + length(d)
+  n <- nrow(H)
+  R <- diag(n) - H
+  if (is.null(nei)) return(R / (1 - diag(H)))    # LOOCV
+
+  # block k: predicts the points d and leaves out the points a
+  first_a <- c(1, head(nei$ma, -1) + 1)
+  first_d <- c(1, head(nei$md, -1) + 1)
+  G <- matrix(0, n, n)
+  for (k in 1:length(nei$ma)) {
+    a <- nei$a[first_a[k]:nei$ma[k]]
+    d <- nei$d[first_d[k]:nei$md[k]]
+    R_inv <- solve(R[a, a, drop = FALSE])
+    G[d, ] <- R_inv[match(d, a), , drop = FALSE] %*% R[a, , drop = FALSE]
   }
-  G[order(nei$d), , drop = FALSE]
+  G
 }
 
 crit_exact <- function(P, y, nei, rho) {
-  vapply(rho, function(r) {
-    e <- G_matrix(hat_matrix(P, exp(r)), nei) %*% y
-    mean(e^2)
-  }, 0)
+  sapply(rho, function(r) mean((G_matrix(hat_matrix(P, exp(r)), nei) %*% y)^2))
 }
 
-## ---- 4. Monte Carlo simulation ----------------------------------------------
-
-one_rep <- function(fun_id, scen_id, b) {
-  dat <- gen_data(fun_id, scen_id, b)
-  n <- nrow(dat)
+# One data set, all the methods
+one_rep <- function(fn, sc, b) {
+  dat <- gen_data(fn, sc, b)
+  n <- CFG$n
   specs <- method_specs(n)
 
   mods <- list()
-  for (nm in names(specs)) {
-    mods[[nm]] <- fit_gam(dat, specs[[nm]]$method, specs[[nm]]$nei)
+  for (m in names(specs)) {
+    mods[[m]] <- fit_gam(dat, specs[[m]]$method, specs[[m]]$nei)
   }
 
-  # NCV-auto: two-step data-driven selection of h
-  # Step 1: get in-sample residuals from pilot NCV fit (h = 12)
-  # Step 2: estimate correlation range h_auto via AR(p) and refit NCV
+  # NCV-auto, h from the residuals of the fit with h = 12
   pilot <- mods[[paste0("NCV_h", CFG$auto_pilot)]]
   h_auto <- choose_h(dat$y - as.numeric(predict(pilot)))
   mods$NCV_auto <- fit_gam(dat, "NCV", nei_ncv(n, h_auto))
@@ -222,65 +199,57 @@ one_rep <- function(fun_id, scen_id, b) {
   P <- get_matrices(mods$GCV)
   orc <- oracle(P, dat, log(mods$GCV$sp[[1]]))
 
-  coverage <- function(fhat, se) mean(abs(dat$f - fhat) <= 1.96 * se)
-
   res <- NULL
-  for (nm in names(mods)) {
-    mod <- mods[[nm]]
-    lambda <- mod$sp[[1]]
-    pred <- predict(mod, se.fit = TRUE)
-    fhat <- as.numeric(pred$fit)
+  for (m in names(mods)) {
+    lambda <- mods[[m]]$sp[[1]]
+    pred <- predict(mods[[m]], se.fit = TRUE)
+    err <- abs(as.numeric(pred$fit) - dat$f)
 
+    # three standard errors: the ones of mgcv, independent errors, and the
+    # covariance of Wood (2024) with h = 24 (same lambda)
     se_own <- pred$se.fit
-    se_std <- se_standard(P, dat$y, lambda)$se
+    se_std <- se_standard(P, dat$y, lambda)
     refit <- fit_gam(dat, "NCV", nei_ncv(n, CFG$se_h), sp = lambda)
     se_wood <- predict(refit, se.fit = TRUE)$se.fit
 
     res <- rbind(res, data.frame(
-      fun = fun_id, scen = scen_id, rep = b, method = nm,
-      family = specs[[nm]]$family, par = specs[[nm]]$par,
-      lambda = lambda, edf = sum(mod$edf), ise = mean((fhat - dat$f)^2),
-      cov_own = coverage(fhat, se_own),
-      cov_std = coverage(fhat, se_std),
-      cov_wood = coverage(fhat, se_wood),
+      fun = fn, scen = sc, rep = b, method = m,
+      family = specs[[m]]$family, par = specs[[m]]$par,
+      lambda = lambda, edf = sum(mods[[m]]$edf), ise = mean(err^2),
+      cov_own = mean(err <= 1.96 * se_own),
+      cov_std = mean(err <= 1.96 * se_std),
+      cov_wood = mean(err <= 1.96 * se_wood),
       se_own = mean(se_own), se_std = mean(se_std), se_wood = mean(se_wood),
       lambda_or = orc$lambda, ise_or = orc$ise))
   }
   res
 }
 
-EXPORTS <- c("CFG", "SCEN", "FUNS", "sigma_eta", "arma_filter", "gen_errors", "gen_data",
-             "nei_ncv", "nei_block", "method_specs", "fit_gam", "get_matrices",
-             "fhat_lambda", "se_standard", "oracle", "choose_h", "one_rep")
-
-run_study <- function(B = CFG$B, tag = "main", funs = names(FUNS), scens = names(SCEN)) {
+# Runs all the scenarios in parallel, one file for each function and error process
+run_study <- function() {
   sim_dir <- file.path(CFG$out_dir, "sim")
   dir.create(sim_dir, recursive = TRUE, showWarnings = FALSE)
 
   cl <- makeCluster(CFG$n_cores)
-  on.exit(stopCluster(cl))
-  clusterEvalQ(cl, {
-    Sys.setenv(OPENBLAS_NUM_THREADS = "1")
-    library(mgcv)
-  })
-  clusterExport(cl, EXPORTS)
+  clusterEvalQ(cl, library(mgcv))
+  clusterExport(cl, c("CFG", "SCEN", "FUNS", "sigma_eta", "arma_filter", "gen_data",
+                      "nei_ncv", "nei_block", "method_specs", "fit_gam", "get_matrices",
+                      "fhat_lambda", "se_standard", "oracle", "choose_h", "one_rep"))
 
-  for (fn in funs) {
-    for (sc in scens) {
-      out_file <- file.path(sim_dir, paste0(tag, "_", fn, "_", sc, ".rds"))
-      if (file.exists(out_file)) next
-
-      res <- parLapplyLB(cl, 1:B, one_rep, fun_id = fn, scen_id = sc)
+  for (fn in names(FUNS)) {
+    for (sc in names(SCEN)) {
+      out_file <- file.path(sim_dir, paste0("main_", fn, "_", sc, ".rds"))
+      if (file.exists(out_file)) next    # already done
+      res <- parLapplyLB(cl, 1:CFG$B, one_rep, fn = fn, sc = sc)
       saveRDS(do.call(rbind, res), out_file)
-      message(fn, "/", sc, " done")
+      cat(fn, sc, "done\n")
     }
   }
-  load_results(tag)
+  stopCluster(cl)
 }
 
-load_results <- function(tag = "main") {
-  files <- list.files(file.path(CFG$out_dir, "sim"),
-                      pattern = paste0("^", tag, "_.*\\.rds$"), full.names = TRUE)
+load_results <- function() {
+  files <- list.files(file.path(CFG$out_dir, "sim"), pattern = "^main_", full.names = TRUE)
   res <- do.call(rbind, lapply(files, readRDS))
   res <- res[res$method %in% METHOD_LEVELS, ]
   res$ise_ratio <- res$ise / res$ise_or
@@ -290,21 +259,17 @@ load_results <- function(tag = "main") {
   res
 }
 
-## ---- 5. Summaries -----------------------------------------------------------
-
 mcse <- function(v) sd(v) / sqrt(length(v))
 
-## Paired percent change in ISE relative to GCV (arithmetic mean of paired % change
-## and also paired log-ratio geometric % change for reference)
+# Change in mean ISE with respect to GCV (%), with 95% interval (delta method on the log ratio,
+# paired data), and percentage of replicates where the method beats GCV
 pct_change_vs_gcv <- function(ise_m, ise_g) {
   ratio <- mean(ise_m) / mean(ise_g)
   se_log <- sd(ise_m / mean(ise_m) - ise_g / mean(ise_g)) / sqrt(length(ise_m))
-  c(
-    chg = 100 * (ratio - 1),
-    lo  = 100 * (ratio * exp(-1.96 * se_log) - 1),
-    hi  = 100 * (ratio * exp( 1.96 * se_log) - 1),
-    win = 100 * mean(ise_m < ise_g)
-  )
+  c(chg = 100 * (ratio - 1),
+    lo = 100 * (ratio * exp(-1.96 * se_log) - 1),
+    hi = 100 * (ratio * exp(1.96 * se_log) - 1),
+    win = 100 * mean(ise_m < ise_g))
 }
 
 summarise_results <- function(res) {
@@ -317,58 +282,36 @@ summarise_results <- function(res) {
       for (m in METHOD_LEVELS) {
         d <- d_all[d_all$method == m, ]
         if (nrow(d) == 0) next
+        change <- pct_change_vs_gcv(d$ise, gcv$ise[match(d$rep, gcv$rep)])
+        q_ratio <- unname(quantile(d$ise_ratio, c(0.25, 0.5, 0.75)))
+        q_lambda <- unname(quantile(d$dlog10, c(0.25, 0.5, 0.75)))
+        auto <- m == "NCV_auto"    # here h changes with the replicate
 
-        ise_gcv <- gcv$ise[match(d$rep, gcv$rep)]
-        change <- pct_change_vs_gcv(d$ise, ise_gcv)
-
-        auto <- m == "NCV_auto"
-        par <- if (auto) NA else d$par[1]
-        h_auto <- if (auto) median(d$par) else NA
-
-        info <- data.frame(fun = fn, scen = sc, method = m, family = d$family[1],
-                           par = par, R = nrow(d))
-        ise <- data.frame(
-          ratio_or_mean = mean(d$ise_ratio),
-          ratio_or_mcse = mcse(d$ise_ratio),
-          ratio_or_med  = median(d$ise_ratio),
-          ratio_or_q25  = unname(quantile(d$ise_ratio, 0.25)),
-          ratio_or_q75  = unname(quantile(d$ise_ratio, 0.75)),
-          ratio_or_gm   = exp(mean(log(d$ise_ratio))),
-          ise_mean      = mean(d$ise),
-          ise_mcse      = mcse(d$ise),
-          chg           = change[["chg"]],
-          lo            = change[["lo"]],
-          hi            = change[["hi"]],
-          win           = change[["win"]]
-        )
-        lambda <- data.frame(
-          dlog10      = mean(d$dlog10),
-          dlog10_mcse = mcse(d$dlog10),
-          dlog10_sd   = sd(d$dlog10),
-          dlog10_med  = median(d$dlog10),
-          dlog10_q25  = unname(quantile(d$dlog10, 0.25)),
-          dlog10_q75  = unname(quantile(d$dlog10, 0.75)),
-          edf         = mean(d$edf)
-        )
-        cover <- data.frame(
-          cov_own  = mean(d$cov_own),
-          cov_std  = mean(d$cov_std),
-          cov_wood = mean(d$cov_wood),
+        out <- rbind(out, data.frame(
+          fun = fn, scen = sc, method = m, family = d$family[1],
+          par = if (auto) NA else d$par[1], R = nrow(d),
+          # ISE
+          ratio_or_mean = mean(d$ise_ratio), ratio_or_mcse = mcse(d$ise_ratio),
+          ratio_or_med = q_ratio[2], ratio_or_q25 = q_ratio[1], ratio_or_q75 = q_ratio[3],
+          ratio_or_gm = exp(mean(log(d$ise_ratio))),
+          ise_mean = mean(d$ise), ise_mcse = mcse(d$ise),
+          chg = change[["chg"]], lo = change[["lo"]], hi = change[["hi"]], win = change[["win"]],
+          # lambda
+          dlog10 = mean(d$dlog10), dlog10_mcse = mcse(d$dlog10), dlog10_sd = sd(d$dlog10),
+          dlog10_med = q_lambda[2], dlog10_q25 = q_lambda[1], dlog10_q75 = q_lambda[3],
+          edf = mean(d$edf),
+          # coverage and standard errors
+          cov_own = mean(d$cov_own), cov_std = mean(d$cov_std), cov_wood = mean(d$cov_wood),
           cov_mcse = max(mcse(d$cov_own), mcse(d$cov_wood)),
-          se_own   = mean(d$se_own),
-          se_std   = mean(d$se_std),
-          se_wood  = mean(d$se_wood)
-        )
-
-        out <- rbind(out, cbind(info, ise, lambda, cover,
-                                rmse = sqrt(mean(d$ise)), h_auto_med = h_auto))
+          se_own = mean(d$se_own), se_std = mean(d$se_std), se_wood = mean(d$se_wood),
+          rmse = sqrt(mean(d$ise)), h_auto_med = if (auto) median(d$par) else NA))
       }
     }
   }
   out
 }
 
-## Best member of each family, ranked by arithmetic mean of ISE / ISE_oracle
+# Best parameter for each family (lowest mean ISE / oracle ISE)
 best_of_family <- function(summ) {
   out <- NULL
   for (fn in names(FUNS)) {
@@ -382,20 +325,18 @@ best_of_family <- function(summ) {
   out
 }
 
-## ---- 6. Execution -----------------------------------------------------------
+RUN_MAIN   <- TRUE    # simulation, about 40 min on 7 cores
+RUN_REPORT <- TRUE    # csv files, tables and figures
 
-RUN_MAIN   <- TRUE      # ~40 min on 7 cores (B = 200, 9 scenarios x 2 functions)
-RUN_REPORT <- TRUE      # summaries, CSVs, LaTeX tables and figures
-
-if (sys.nframe() == 0L) {
+# only when run with Rscript, not with source()
+if (sys.nframe() == 0) {
   cat(sprintf("R %s, mgcv %s, cores: %d\n", getRversion(), packageVersion("mgcv"), CFG$n_cores))
   dir.create(CFG$out_dir, showWarnings = FALSE)
 
-  if (RUN_MAIN) run_study(B = CFG$B, tag = "main")
+  if (RUN_MAIN) run_study()
 
   if (RUN_REPORT) {
-    library(ggplot2)
-    res  <- load_results("main")
+    res <- load_results()
     summ <- summarise_results(res)
     best <- best_of_family(summ)
 
