@@ -22,15 +22,15 @@ table_best <- function(summ, best) {
   rows <- c()
   for (fn in names(FUNS)) {
     title <- if (fn == "m1") "$m_1$" else "$m_2$"
-    rows <- c(rows, sprintf("\\multicolumn{6}{l}{\\textit{%s}} \\\\", title))
+    rows <- c(rows, sprintf("\\multicolumn{5}{l}{\\textit{%s}} \\\\", title))
     for (sc in names(SCEN)) {
       s <- summ[summ$fun == fn & summ$scen == sc, ]
-      # Block, Buffered, NCV and then NCV-auto
-      d <- rbind(best[best$fun == fn & best$scen == sc, ], s[s$method == "NCV_auto", ])
+      # Block, Buffered, NCV
+      d <- best[best$fun == fn & best$scen == sc, ]
       cells <- c(SCEN[[sc]]$label, sprintf("%.2f", s$ratio_or_mean[s$method == "GCV"]))
-      for (i in 1:4) {
+      for (i in 1:3) {
         cell <- fmt_ci(d[i, ], bold = i == which.min(d$chg))
-        if (i < 4) cell <- paste0(cell, sprintf(" (%g)", d$par[i]))
+        cell <- paste0(cell, sprintf(" (%g)", d$par[i]))
         cells <- c(cells, cell)
       }
       rows <- c(rows, tex_row(cells))

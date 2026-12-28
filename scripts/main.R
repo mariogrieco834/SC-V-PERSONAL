@@ -145,17 +145,6 @@ oracle <- function(P, dat, rho_ref) {
   list(lambda = exp(opt$minimum), ise = opt$objective)
 }
 
-# NCV-auto: fit an AR model to the residuals and take the last lag before
-# its ACF goes below the threshold
-choose_h <- function(res) {
-  fit <- ar(res, order.max = 10)
-  if (fit$order == 0) return(0)
-  rho <- ARMAacf(ar = fit$ar, lag.max = CFG$auto_max + 1)[-1]
-  small <- which(abs(rho) < CFG$auto_thr)
-  if (length(small) == 0) return(CFG$auto_max)
-  min(small) - 1
-}
-
 # CV residuals are G %*% y, so the criterion can be computed without refitting
 G_matrix <- function(H, nei) {
   n <- nrow(H)
@@ -189,12 +178,6 @@ one_rep <- function(fn, sc, b) {
   for (m in names(specs)) {
     mods[[m]] <- fit_gam(dat, specs[[m]]$method, specs[[m]]$nei)
   }
-
-  # NCV-auto, h from the residuals of the fit with h = 12
-  pilot <- mods[[paste0("NCV_h", CFG$auto_pilot)]]
-  h_auto <- choose_h(dat$y - as.numeric(predict(pilot)))
-  mods$NCV_auto <- fit_gam(dat, "NCV", nei_ncv(n, h_auto))
-  specs$NCV_auto <- list(family = "NCV-auto", par = h_auto)
 
   P <- get_matrices(mods$GCV)
   orc <- oracle(P, dat, log(mods$GCV$sp[[1]]))
@@ -234,7 +217,7 @@ run_study <- function() {
   clusterEvalQ(cl, library(mgcv))
   clusterExport(cl, c("CFG", "SCEN", "FUNS", "sigma_eta", "arma_filter", "gen_data",
                       "nei_ncv", "nei_block", "method_specs", "fit_gam", "get_matrices",
-                      "fhat_lambda", "se_standard", "oracle", "choose_h", "one_rep"))
+                      "fhat_lambda", "se_standard", "oracle", "one_rep"))
 
   for (fn in names(FUNS)) {
     for (sc in names(SCEN)) {
@@ -285,11 +268,10 @@ summarise_results <- function(res) {
         change <- pct_change_vs_gcv(d$ise, gcv$ise[match(d$rep, gcv$rep)])
         q_ratio <- unname(quantile(d$ise_ratio, c(0.25, 0.5, 0.75)))
         q_lambda <- unname(quantile(d$dlog10, c(0.25, 0.5, 0.75)))
-        auto <- m == "NCV_auto"    # here h changes with the replicate
 
         out <- rbind(out, data.frame(
           fun = fn, scen = sc, method = m, family = d$family[1],
-          par = if (auto) NA else d$par[1], R = nrow(d),
+          par = d$par[1], R = nrow(d),
           # ISE
           ratio_or_mean = mean(d$ise_ratio), ratio_or_mcse = mcse(d$ise_ratio),
           ratio_or_med = q_ratio[2], ratio_or_q25 = q_ratio[1], ratio_or_q75 = q_ratio[3],
@@ -304,7 +286,7 @@ summarise_results <- function(res) {
           cov_own = mean(d$cov_own), cov_std = mean(d$cov_std), cov_wood = mean(d$cov_wood),
           cov_mcse = max(mcse(d$cov_own), mcse(d$cov_wood)),
           se_own = mean(d$se_own), se_std = mean(d$se_std), se_wood = mean(d$se_wood),
-          rmse = sqrt(mean(d$ise)), h_auto_med = if (auto) median(d$par) else NA))
+          rmse = sqrt(mean(d$ise))))
       }
     }
   }

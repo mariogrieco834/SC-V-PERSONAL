@@ -7,7 +7,7 @@ When the errors are positively correlated, standard cross-validation chooses a s
 
 - Block CV: `b` consecutive points are left out together, `b` = 10, 20, 40, 80, 100.
 - Buffered CV: 10 blocks of 40 points, and `h` more points are left out on each side, `h` = 2, 6, 12, 24, 40. With `h = 0` it is block CV with `b = 40`.
-- Neighbourhood CV (NCV, Wood 2024): each point is predicted without its `h` neighbours on each side, `h` = 1, 2, 6, 12, 24, 40. The code also runs NCV-auto, where `h` is chosen from the residuals.
+- Neighbourhood CV (NCV, Wood 2024): each point is predicted without its `h` neighbours on each side, `h` = 1, 2, 6, 12, 24, 40.
 
 We also run GCV (our benchmark) and LOOCV. The reference is the oracle lambda, which minimises the ISE.
 
@@ -21,7 +21,7 @@ We also run GCV (our benchmark) and LOOCV. The reference is the oracle lambda, w
 
 ## How to run
 
-You need R (at least 4.3) with `mgcv` and `ggplot2`. We used R 4.3.2 and mgcv 1.9-0. From the main folder:
+You need R (at least 4.3) with `mgcv` and `ggplot2`. We used R 4.6.2 and mgcv 1.9-4. From the main folder:
 
 ```bash
 Rscript scripts/main.R

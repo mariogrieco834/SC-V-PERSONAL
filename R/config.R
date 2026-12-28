@@ -13,11 +13,6 @@ CFG <- list(
   buf_h      = c(2, 6, 12, 24, 40),       # h = 0 is the same as block CV with K = 10
   ncv_h      = c(1, 2, 6, 12, 24, 40),
 
-  # NCV-auto: h chosen from the ACF of the residuals of a first fit
-  auto_pilot = 12,      # h of the first fit
-  auto_thr   = 0.05,    # ACF threshold
-  auto_max   = 40,
-
   se_h       = 24,      # h used for the covariance of Wood (2024)
 
   out_dir    = "results",
@@ -47,5 +42,4 @@ FUNS <- list(
 METHOD_LEVELS <- c("GCV", "LOOCV",
                    paste0("BLK_K", CFG$block_K),
                    paste0("BUF_h", CFG$buf_h),
-                   paste0("NCV_h", CFG$ncv_h),
-                   "NCV_auto")
+                   paste0("NCV_h", CFG$ncv_h))

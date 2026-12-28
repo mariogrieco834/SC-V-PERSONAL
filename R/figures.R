@@ -19,8 +19,7 @@ fun_lab <- function(f) ifelse(f == "m1", "m1 (smooth)", "m2 (local peak)")
 method_lab <- function(m) {
   if (startsWith(m, "BLK_K")) return(paste("Block b =", CFG$n / as.numeric(sub("BLK_K", "", m))))
   m <- sub("BUF_h", "Buffered h = ", m)
-  m <- sub("NCV_h", "NCV h = ", m)
-  sub("NCV_auto", "NCV-auto", m)
+  sub("NCV_h", "NCV h = ", m)
 }
 
 # Keep some baseline methods and the best block, buffered and NCV of each setting
