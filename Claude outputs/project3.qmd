@@ -1,0 +1,185 @@
+---
+title: "Cross-validation for smoothing splines with dependent errors"
+subtitle: "MATH-517: Project 3, code and results"
+author: "Matteo Barbone, Niccolò Delussu, Mario Grieco"
+format:
+  pdf:
+    fig-pos: "H"
+execute:
+  echo: false
+  warning: false
+  message: false
+params:
+  run_simulation: false
+  B: 200
+editor: source
+---
+
+```{r}
+#| label: setup
+source("scripts/main.R")   # only loads the functions
+library(knitr)
+
+if (params$run_simulation) {
+  CFG$out_dir <- "results_new"
+  CFG$B <- params$B
+  unlink("results_new", recursive = TRUE)
+  run_study()
+}
+
+res <- load_results()
+summ <- summarise_results(res)
+best <- best_of_family(summ)
+```
+
+```{r}
+#| label: check
+# run one replicate again and compare it with the saved one
+new <- one_rep("m1", "ar06", 1)
+old <- res[res$fun == "m1" & res$scen == "ar06" & res$rep == 1, ]
+old <- old[match(new$method, old$method), ]
+diff_ise <- max(abs(new$ise / old$ise - 1))
+```
+
+This document makes the figures and the main tables of the report again. The simulation takes about 35 minutes on 15 cores, so by default the saved results in `results/sim/` are used. They contain `r nrow(res)` fits: 2 functions, 9 error processes, 18 methods and `r CFG$B` replicates. As a check, one replicate is computed again here, and the largest relative difference in ISE from the saved one is `r sprintf("%.1e", diff_ise)`.
+
+The instructions to run the simulation too are at the end.
+
+## Simulation design
+
+The two true functions are in @fig-functions and the error processes in @tbl-errors.
+
+```{r}
+#| label: fig-functions
+#| fig-width: 7
+#| fig-height: 3
+#| fig-cap: "The two true functions."
+fig_functions()
+```
+
+```{r}
+#| label: tbl-errors
+#| tbl-cap: "Error processes, all with standard deviation 0.6."
+coefs <- function(v) if (length(v) == 0) "-" else paste(v, collapse = ", ")
+kable(data.frame(Errors = sapply(SCEN, function(s) s$label),
+                 AR = sapply(SCEN, function(s) coefs(s$ar)),
+                 MA = sapply(SCEN, function(s) coefs(s$ma))), row.names = FALSE)
+```
+
+## RQ1: standard cross-validation
+
+@fig-example shows GCV and NCV on three data sets. @tbl-gcv gives the means for GCV over all the replicates, and @fig-lambda the distribution of the selected $\lambda$.
+
+```{r}
+#| label: fig-example
+#| fig-width: 7
+#| fig-height: 3
+#| fig-cap: "One data set for each of three error processes, function $m_1$."
+fig_example(best)
+```
+
+```{r}
+#| label: tbl-gcv
+#| tbl-cap: "Behaviour of GCV: mean of $\\log_{10}(\\hat\\lambda/\\lambda_{or})$, edf, ISE and ISE / oracle ISE."
+gcv <- summ[summ$method == "GCV", ]
+gcv$scen <- scen_lab(gcv$scen)
+kable(gcv[, c("fun", "scen", "dlog10", "edf", "ise_mean", "ratio_or_mean")],
+      digits = c(0, 0, 2, 1, 3, 2), row.names = FALSE,
+      col.names = c("Function", "Errors", "log10 ratio", "edf", "ISE", "ISE / oracle"))
+```
+
+```{r}
+#| label: fig-lambda
+#| fig-width: 8
+#| fig-height: 6
+#| fig-cap: "Selected $\\lambda$ relative to the oracle. Negative values mean undersmoothing."
+fig_lambda(res, best)
+```
+
+## RQ2: modified cross-validation
+
+@tbl-best and @fig-best compare the best member of each family with GCV and with the oracle.
+
+```{r}
+#| label: tbl-best
+#| tbl-cap: "Change in mean ISE relative to GCV (%) for the best member of each family. In parentheses, $b$ for block and $h$ for buffered and NCV."
+best$cell <- sprintf("%+.0f (%g)", round(best$chg) + 0, best$par)
+wide <- best[best$family == "Block", c("fun", "scen", "cell")]
+wide$scen <- scen_lab(wide$scen)
+wide$buffered <- best$cell[best$family == "Buffered"]
+wide$ncv <- best$cell[best$family == "NCV"]
+kable(wide, row.names = FALSE, align = "llrrr",
+      col.names = c("Function", "Errors", "Block", "Buffered", "NCV"))
+```
+
+```{r}
+#| label: fig-best
+#| fig-width: 8
+#| fig-height: 6
+#| fig-cap: "ISE relative to the oracle, on a log scale. White diamonds are the means."
+fig_best(res, best)
+```
+
+## RQ3 and RQ4: dependence and size of the gap
+
+@fig-tradeoff and @fig-lambda-gap show the error and the selected $\lambda$ against the number of points left out of each fit.
+
+```{r}
+#| label: fig-tradeoff
+#| fig-width: 7
+#| fig-height: 8.5
+#| fig-cap: "Mean ISE / oracle ISE against the number of omitted points. The dashed line is GCV."
+fig_tradeoff(summ)
+```
+
+```{r}
+#| label: fig-lambda-gap
+#| fig-width: 8
+#| fig-height: 4.5
+#| fig-cap: "Selected $\\lambda$ relative to the oracle against the number of omitted points."
+fig_lambda_gap(summ)
+```
+
+## Local minima
+
+@fig-criteria shows the criteria on one data set where block CV has a local minimum. @tbl-minima is the saved output of `scripts/local_minima.R`, which takes about 10 minutes.
+
+```{r}
+#| label: fig-criteria
+#| fig-width: 7
+#| fig-height: 4
+#| fig-cap: "CV criteria on one data set ($m_1$, AR(1) with 0.85, replicate 12). Crosses are global minima, dots the values selected by mgcv."
+fig_criteria()
+```
+
+```{r}
+#| label: tbl-minima
+#| tbl-cap: "Data sets where mgcv does not reach the global minimum (%), and mean ISE with the two choices of $\\lambda$."
+minima <- read.csv("results/local_minima.csv")
+minima$method <- sapply(minima$method, method_lab)
+kable(minima[, c("fun", "method", "non_global", "ise_mgcv", "ise_global")],
+      digits = c(0, 0, 0, 3, 3), row.names = FALSE,
+      col.names = c("Function", "Method", "Not global (%)", "ISE mgcv", "ISE global minimum"))
+```
+
+## Coverage
+
+```{r}
+#| label: fig-coverage
+#| fig-width: 7
+#| fig-height: 5
+#| fig-cap: "Mean pointwise coverage of the 95% intervals with two covariance estimators."
+fig_coverage(summ, best)
+```
+
+@fig-coverage compares the two covariance estimators with the same $\lambda$.
+
+## How to run
+
+The code is in `scripts/` and `R/`, and the packages needed are `mgcv`, `ggplot2` and `knitr`. To run the simulation again before making the figures:
+
+```
+quarto render project3.qmd -P run_simulation:true -P B:200
+```
+
+The new results go in `results_new/`, so the saved ones are not overwritten. The saved results were made with R 4.6.2 and mgcv 1.9-4, this document with R `r getRversion()` and mgcv `r packageVersion("mgcv")`.

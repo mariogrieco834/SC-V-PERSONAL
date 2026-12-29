@@ -153,7 +153,7 @@ Cross-validation schemes compared ($n = 400$). $d_k$: observations predicted tog
 
 Note that Buffered CV with $h = 0$ coincides with Block CV at $b = 40$ ($K = 10$).
 
-Whereas exact LOOCV weights each residual by its individual leverage $1 - (H_{\lambda})_{ii}$,
+Whereas exact LOOCV divides each residual by $1 - (H_{\lambda})_{ii}$, where $(H_{\lambda})_{ii}$ is the individual leverage of observation $i$,
 
 $$
 \mathrm{CV}_{\mathrm{LOOCV}}(\lambda) = \frac{1}{n} \sum_{i=1}^{n} \left( \frac{y_i - \hat{m}_{\lambda}(x_i)}{1 - (H_{\lambda})_{ii}} \right)^2,
@@ -165,7 +165,7 @@ $$
 \mathrm{CV}_{\mathrm{GCV}}(\lambda) = \frac{1}{n} \sum_{i=1}^{n} \left( \frac{y_i - \hat{m}_{\lambda}(x_i)}{1 - n^{-1}\mathrm{tr}(H_{\lambda})} \right)^2.
 $$
 
-Thus GCV serves as a fast, leverage-invariant approximation to LOOCV. In our simulations, GCV and LOOCV produce nearly indistinguishable results across every scenario.
+Thus GCV serves as a fast approximation to LOOCV that uses the average leverage. In our simulations, GCV and LOOCV produce nearly indistinguishable results across every scenario.
 
 ## Exact evaluation without refitting {#sec-exact}
 
@@ -200,6 +200,8 @@ V_{\mathrm{std}} = \hat{\sigma}^2 (X^\top X + \lambda S)^{-1},
 \qquad
 \hat{\sigma}^2 = \frac{\sum_{i=1}^{n} \bigl(y_i - \hat{m}(x_i)\bigr)^2}{n - \mathrm{edf}}.
 $$
+
+When the errors are dependent, $V_{\mathrm{std}}$ is not appropriate because it ignores the off-diagonal covariances in $\Sigma$. We therefore also use the dependence-aware neighbourhood covariance estimator of @wood2024 returned by `mgcv` under `method = "NCV"`. For each method, we evaluate this second covariance matrix at the same selected smoothing parameter $\lambda$ using a fixed radius $h = 24$ (@sec-coverage), so that the comparison isolates the effect of the covariance estimator from the choice of $\lambda$.
 
 # Simulation design {#sec-design}
 
