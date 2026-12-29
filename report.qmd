@@ -5,7 +5,7 @@ author:
   - Niccolò Delussu
   - Mario Grieco
 abstract: |
-  Traditional cross-validation criteria such as Generalised Cross-Validation (GCV) and Leave-One-Out Cross-Validation (LOOCV) assume independent errors. Under positive autocorrelation, shared information between nearby observations leads them to select excessively small smoothing parameters (undersmoothing). We compare three alternatives for penalised cubic regression splines via Monte Carlo simulation across nine Gaussian error processes, evaluating accuracy against both GCV and a per-replicate oracle smoothing parameter. Neighbourhood CV (NCV) consistently achieves the lowest mean integrated squared error among the three families, while block and buffered CV lose accuracy when large gaps hide signal features or trigger local minima. Finally, we show that nominal 95% pointwise confidence intervals require a dependence-aware covariance estimator regardless of which criterion selects the smoothing parameter.
+  Standard cross-validation criteria such as Generalised Cross-Validation (GCV) and Leave-One-Out Cross-Validation (LOOCV) assume that the errors are independent. When errors are positively correlated, nearby observations share information about the noise, so both criteria pick smoothing parameters that are far too small (undersmoothing). We compare three modified schemes for penalised cubic regression splines (block CV, buffered CV, and neighbourhood CV, or NCV) in a Monte Carlo study with nine Gaussian error processes and two target functions, evaluating accuracy against GCV and a per-replicate oracle smoothing parameter. Across all settings, NCV gives the lowest mean integrated squared error among the three families, whereas block and buffered CV lose accuracy when wide gaps hide features of the function or cause the optimiser to stop at local minima. We also show that nominal 95% pointwise confidence intervals require a covariance estimator that accounts for dependence, regardless of which criterion chooses the smoothing parameter.
 format:
   pdf:
     documentclass: article
@@ -68,19 +68,19 @@ latex_table <- function(name, head) {
 
 # Introduction {#sec-intro}
 
-Traditional cross-validation methods such as Generalised Cross-Validation (GCV) and Leave-One-Out Cross-Validation (LOOCV) rely on the assumption that regression errors are independent. When data are collected over time, nearby errors are often correlated and carry shared information about the noise. Under positive autocorrelation, a flexible fit can exploit neighbouring observations to predict a held-out point, so GCV and LOOCV mistake noise tracking for accuracy and select smoothing parameters that are far too small (undersmoothing). Under negative autocorrelation the bias reverses and leads to oversmoothing [@chu1991].
+Standard cross-validation methods such as Generalised Cross-Validation (GCV) and Leave-One-Out Cross-Validation (LOOCV) assume that regression errors are independent. When observations are ordered in time, nearby errors are often correlated and carry similar noise. Under positive autocorrelation, a flexible spline can use neighbouring points to predict a left-out observation, so GCV and LOOCV mistake fitting the noise for good prediction and choose smoothing parameters that are much too small (undersmoothing). When the autocorrelation is negative, the bias goes in the opposite direction and causes oversmoothing [@chu1991].
 
-In this study, we compare three modifications designed to restore approximate independence between training and validation observations: Block CV, Buffered CV, and Neighbourhood CV (NCV). @wood2024 introduced NCV as a unified framework implemented in the R package `mgcv`; by specifying a predicted set and an omitted neighbourhood for each fold, it subsumes LOOCV, Block CV, and Buffered CV as special cases.
+In this project, we compare three variants meant to reduce the dependence between training and validation points: block CV, buffered CV, and neighbourhood CV (NCV). @wood2024 proposed NCV and implemented it in the R package `mgcv`; by choosing which points are predicted and which are left out in each fold, the same interface covers LOOCV, block CV, and buffered CV as special cases.
 
-We evaluate all three schemes within a common Monte Carlo simulation design, measuring performance relative to both GCV (the default in `mgcv`) and an oracle smoothing parameter $\lamor$ (the minimiser of the true integrated squared error in each replicate). Our study addresses four research questions:
+We compare the three schemes in a common Monte Carlo simulation, measuring their error against GCV (the default in `mgcv`) and against an oracle smoothing parameter $\lamor$, defined as the minimiser of the true integrated squared error in each replicate. We focus on four questions:
 
-- **RQ1.** How does autocorrelation affect the smoothing parameter selected by standard CV and the resulting estimation accuracy?
-- **RQ2.** To what extent can modified CV procedures mitigate these effects?
-- **RQ3.** How does their performance depend on the strength and range of the dependence?
-- **RQ4.** How does the size of the excluded neighbourhood or validation block matter, and is there a trade-off between removing dependence and keeping enough data for fitting?
+- **RQ1.** How does autocorrelation affect the smoothing parameter chosen by standard CV and the accuracy of the estimated curve?
+- **RQ2.** How much can modified CV schemes reduce this error?
+- **RQ3.** How does their performance change with the strength and range of the autocorrelation?
+- **RQ4.** How much does the size of the omitted neighbourhood or validation block matter, and what is the trade-off between removing correlation and keeping enough data for fitting?
 
-The reference studies focus primarily on general short-range dependence, moving-average processes, or $\mathrm{AR}(1)$ examples [@chu1991; @roberts2017; @wood2024]. To check whether performance depends on the parametric error family rather than on the strength and range of the autocorrelation itself, we also include two richer stationary processes: $\mathrm{AR}(2)$ and $\mathrm{ARMA}(1,1)$. All simulations are executed by `scripts/main.R`, with summaries, tables, and figures saved in `results/` and `figs/`. Because our focus is statistical performance rather than algorithmic speed, we adopt the NCV framework of @wood2024 without examining its computational acceleration techniques.
-The two functions to be estimated are shown in @fig-functions and defined in @sec-design.
+The reference papers mainly consider short-range dependence, moving-average processes, or $\mathrm{AR}(1)$ errors [@chu1991; @roberts2017; @wood2024]. To check whether performance depends on the specific error model or mainly on the strength and range of the autocorrelation, we also include an $\mathrm{AR}(2)$ and an $\mathrm{ARMA}(1,1)$ process. All simulations are run by `scripts/main.R`, and the summaries, tables, and figures are saved in `results/` and `figs/`. Since we are interested in statistical accuracy rather than computing time, we use the NCV implementation of @wood2024 without studying its computational acceleration methods.
+The two target functions are plotted in @fig-functions and defined in @sec-design.
 
 ```{r}
 #| label: fig-functions
@@ -94,7 +94,7 @@ fig_functions()
 
 ## Model and estimator
 
-We observe $Y_i = m(x_i) + \varepsilon_i$, $i = 1, \dots, n$, on the equally spaced grid $x_i = (i - 1)/(n - 1)$, where $\varepsilon = (\varepsilon_1, \dots, \varepsilon_n)^\top$ is a zero-mean stationary Gaussian process with covariance matrix $\Sigma = \Cov(\varepsilon)$ and marginal variance $\Sigma_{ii} = \sigma^2$. The estimator is a penalised cubic regression spline with $k = 40$ basis functions (`mgcv::gam` with `s(x, k = 40, bs = "cr")`):
+We observe $Y_i = m(x_i) + \varepsilon_i$, $i = 1, \dots, n$, on the equally spaced grid $x_i = (i - 1)/(n - 1)$, where $\varepsilon = (\varepsilon_1, \dots, \varepsilon_n)^\top$ is a zero-mean stationary Gaussian process with covariance matrix $\Sigma = \Cov(\varepsilon)$ and marginal variance $\Sigma_{ii} = \sigma^2$. We estimate $m$ with a penalised cubic regression spline using $k = 40$ basis functions (`mgcv::gam` with `s(x, k = 40, bs = "cr")`):
 
 $$
 \hat{\beta}_{\lambda} = \arg\min_{\beta} \left\{ \|y - X\beta\|_2^2 + \lambda\,\beta^\top S \beta \right\},
@@ -104,17 +104,17 @@ $$
 H_{\lambda} = X (X^\top X + \lambda S)^{-1} X^\top.
 $$ {#eq-spline}
 
-The estimator is linear in $y$, and both the design matrix $X$ and the penalty matrix $S$ depend only on the grid $x$ (not on $y$). This enables the exact evaluations described in @sec-exact.
+Because the smoother is linear in $y$ and both the design matrix $X$ and the penalty matrix $S$ depend only on the grid $x$ (and not on $y$), we can evaluate the CV criteria exactly without refitting, as explained in @sec-exact.
 
 ## Why standard cross-validation fails
 
-All cross-validation schemes considered in this study except GCV take the form
+All cross-validation criteria used here except GCV can be written as
 
 $$
 \mathrm{CV}(\lambda) = \frac{1}{n} \sum_{k} \sum_{i \in d_k} \left( y_i - \hat{m}_{\lambda}^{-a_k}(x_i) \right)^2,
 $$ {#eq-ncv}
 
-where the observations in $d_k$ are predicted from a spline fit that omits the set $a_k \supseteq d_k$. Writing the linear predictor for observation $i$ as $\hat{m}_{\lambda}^{-a(i)}(x_i) = \sum_{j \notin a(i)} w_{ij}(\lambda)\, y_j$, where $a(i)$ denotes the omitted set associated with the fold containing $i$, the expected score decomposes as
+where the points in $d_k$ are predicted from a spline fitted without the observations in $a_k \supseteq d_k$. Since the fit is linear, we can write $\hat{m}_{\lambda}^{-a(i)}(x_i) = \sum_{j \notin a(i)} w_{ij}(\lambda)\, y_j$, with $a(i)$ the omitted set for the fold containing $i$. Taking expectations gives
 
 $$
 \E[\mathrm{CV}(\lambda)]
@@ -123,15 +123,15 @@ $$
 - \frac{2}{n} \sum_{i=1}^{n} \sum_{j \notin a(i)} w_{ij}(\lambda)\, \Sigma_{ij}.
 $$ {#eq-decomp}
 
-The first two terms measure the prediction error on a new, independent observation, whose minimiser lies close to $\lamor$. The third term vanishes when errors are independent ($\Sigma = \sigma^2 I$); this cross-covariance term is precisely why classical CV breaks down under dependence.
+The first two terms represent the expected prediction error on a new, independent observation, which is minimised close to $\lamor$. The last term is zero when the errors are independent ($\Sigma = \sigma^2 I$), and is the reason standard CV breaks down under correlation.
 
-Under positive autocorrelation and leave-one-out deletion ($a(i) = \{i\}$, LOOCV), the cross-covariance term is positive and grows as $\lambda$ decreases, so the criterion rewards undersmoothing. Negative autocorrelation reverses the sign and leads to oversmoothing [@chu1991]. GCV behaves very similarly to LOOCV.
+With positive autocorrelation and leave-one-out deletion ($a(i) = \{i\}$, LOOCV), this cross-covariance term is positive and increases when $\lambda$ gets smaller, pushing the criterion towards undersmoothing. With negative autocorrelation its sign flips, leading to oversmoothing [@chu1991]. GCV behaves in almost the same way as LOOCV.
 
-Removing all observations within index distance $h$ of $i$ eliminates the entries $\Sigma_{ij}$ with $|i - j| \le h$ from the sum in ([-@eq-decomp]). For an $\mathrm{MA}(q)$ process this cross term vanishes exactly once $h \ge q$; for autoregressive processes it becomes negligible once the remaining autocorrelations are small. The price is that the fit must bridge an omitted gap of up to $2h + 1$ points (or larger for block schemes: $40 + 2h$ for interior buffered blocks and $40 + h$ at the boundaries), which increases variance and, near the boundaries of $[0, 1]$, introduces extrapolation bias.
+If we leave out all observations within distance $h$ of $i$, the terms $\Sigma_{ij}$ with $|i - j| \le h$ drop out of ([-@eq-decomp]). For an $\mathrm{MA}(q)$ process, the cross term disappears completely once $h \ge q$; for autoregressive processes, it gets small once the remaining autocorrelations are close to zero. The downside is that the spline has to predict across a gap of up to $2h + 1$ omitted points (or larger for block methods: $40 + 2h$ for interior buffered blocks and $40 + h$ at the ends), which raises variance and, near the boundaries of $[0, 1]$, adds extrapolation bias.
 
 ## The cross-validation schemes
 
-@tbl-methods summarises the five methods compared in this study. All schemes except GCV are instances of ([-@eq-ncv]), and the NCV interface of @wood2024 in `mgcv` implements all of them through the paired sets $(d_k, a_k)$ passed via the `nei` argument. In this report, we use "NCV" to denote the point-wise symmetric scheme ($d_k = \{i\}$, $a_k = \{i - h, \dots, i + h\}$) to distinguish it from the block-based variants.
+@tbl-methods lists the five schemes we compare. All of them except GCV are special cases of ([-@eq-ncv]) and can be fitted in `mgcv` through the NCV interface of @wood2024 by passing the index sets $(d_k, a_k)$ via the `nei` argument. Throughout the report, we write "NCV" for the pointwise symmetric scheme ($d_k = \{i\}$, $a_k = \{i - h, \dots, i + h\}$) to separate it from block and buffered CV.
 
 ::: {#tbl-methods}
 ```{=latex}
@@ -151,49 +151,49 @@ NCV & $\{i\}$ & $\{i - h, \dots, i + h\}$ & $n$ & $h \in \{1, 2, 6, 12, 24, 40\}
 Cross-validation schemes compared ($n = 400$). $d_k$: observations predicted together; $a_k$: observations omitted from the training fit.
 :::
 
-Note that Buffered CV with $h = 0$ coincides with Block CV at $b = 40$ ($K = 10$).
+Buffered CV with $h = 0$ is identical to block CV with $b = 40$ ($K = 10$).
 
-Whereas exact LOOCV divides each residual by $1 - (H_{\lambda})_{ii}$, where $(H_{\lambda})_{ii}$ is the individual leverage of observation $i$,
+Exact LOOCV divides each residual by $1 - (H_{\lambda})_{ii}$, where $(H_{\lambda})_{ii}$ is the leverage of observation $i$:
 
 $$
-\mathrm{CV}_{\mathrm{LOOCV}}(\lambda) = \frac{1}{n} \sum_{i=1}^{n} \left( \frac{y_i - \hat{m}_{\lambda}(x_i)}{1 - (H_{\lambda})_{ii}} \right)^2,
+\mathrm{CV}_{\mathrm{LOOCV}}(\lambda) = \frac{1}{n} \sum_{i=1}^{n} \left( \frac{y_i - \hat{m}_{\lambda}(x_i)}{1 - (H_{\lambda})_{ii}} \right)^2.
 $$
 
-GCV replaces every diagonal entry $(H_{\lambda})_{ii}$ with the average leverage $n^{-1}\mathrm{tr}(H_{\lambda})$:
+GCV replaces each $(H_{\lambda})_{ii}$ with the average leverage $n^{-1}\mathrm{tr}(H_{\lambda})$:
 
 $$
 \mathrm{CV}_{\mathrm{GCV}}(\lambda) = \frac{1}{n} \sum_{i=1}^{n} \left( \frac{y_i - \hat{m}_{\lambda}(x_i)}{1 - n^{-1}\mathrm{tr}(H_{\lambda})} \right)^2.
 $$
 
-Thus GCV serves as a fast approximation to LOOCV that uses the average leverage. In our simulations, GCV and LOOCV produce nearly indistinguishable results across every scenario.
+GCV is therefore a faster approximation to LOOCV using average leverage, and in our simulations the two give almost identical results in every setting.
 
 ## Exact evaluation without refitting {#sec-exact}
 
-For a linear smoother $\hat{m}_{\lambda} = H_{\lambda} y$, the classic LOOCV shortcut avoids $n$ separate fits by dividing each residual by $1 - (H_{\lambda})_{ii}$ [@craven1979]. The same block-deletion identity, derived via the Sherman-Morrison-Woodbury formula [see @cook1982, for linear regression; @wood2024, for penalised regression and NCV], gives the vector of leave-out prediction errors when an entire index set $a_k$ is omitted from the fit:
+For a linear smoother $\hat{m}_{\lambda} = H_{\lambda} y$, the LOOCV shortcut avoids fitting the model $n$ times by rescaling each residual by $1 - (H_{\lambda})_{ii}$ [@craven1979]. Using the Sherman-Morrison-Woodbury identity [see @cook1982, for linear regression; @wood2024, for penalised regression and NCV], the same idea extends to leaving out an entire index set $a_k$:
 
 $$
 e_{a_k} = \bigl(I - H_{\lambda, a_k a_k}\bigr)^{-1} \bigl(y - H_{\lambda} y\bigr)_{a_k},
 $$ {#eq-blockres}
 
-where $H_{\lambda, a_k a_k}$ is the submatrix of $H_{\lambda}$ indexed by $a_k$. Keeping only the rows corresponding to the predicted subset $d_k \subseteq a_k$ and stacking them over all folds $k$ defines an $n \times n$ matrix $G_{\lambda}$ (implemented in `G_matrix()` in `scripts/main.R`) such that all cross-validation residuals equal $G_{\lambda} y$, and hence
+where $H_{\lambda, a_k a_k}$ is the submatrix of $H_{\lambda}$ for the indices in $a_k$. Taking only the rows corresponding to $d_k \subseteq a_k$ and stacking them over all folds $k$ produces an $n \times n$ matrix $G_{\lambda}$ (computed by `G_matrix()` in `scripts/main.R`) such that the CV residuals are $G_{\lambda} y$, and
 
 $$
 \mathrm{CV}(\lambda) = \frac{1}{n} \|G_{\lambda} y\|_2^2.
 $$
 
-Because $G_{\lambda}$ depends only on the design $x$, the scheme, and $\lambda$, and not on the data $y$, it can be computed once per value of $\lambda$ on a grid of $\log\lambda \in [-8, 22]$ (step $0.25$) and applied to all $3{,}600$ simulated series simultaneously via a single matrix product. This is how we detect non-global minima in @tbl-minima. The curves in @fig-criteria are computed in the same way, on a finer grid ($\log\lambda \in [-2.3, 16]$, step $0.1$).
+Since $G_{\lambda}$ depends only on the grid $x$, the CV scheme, and $\lambda$, we can compute it once at each point of a grid $\log\lambda \in [-8, 22]$ (step $0.25$) and multiply by all $3\,600$ simulated series at once. We use this to check how often `mgcv` stops at non-global minima in @tbl-minima, and we compute the curves in @fig-criteria in the same way on a finer grid ($\log\lambda \in [-2.3, 16]$, step $0.1$).
 
-For the boundary diagnostic in @sec-discussion (i.i.d. errors, $\Sigma = \sigma^2 I$, and NCV with $h = 24$), the same matrix gives the exact expected criterion without Monte Carlo error,
+For the boundary check in @sec-discussion (i.i.d. errors, $\Sigma = \sigma^2 I$, and NCV with $h = 24$), the same matrix gives the exact expected criterion without Monte Carlo noise:
 
 $$
 \E[\mathrm{CV}(\lambda)] = \frac{1}{n}\!\left(\|G_{\lambda} m\|_2^2 + \sigma^2\,\mathrm{tr}\!\bigl(G_{\lambda} G_{\lambda}^\top\bigr)\right),
 $$
 
-where $m = (m(x_1), \dots, m(x_n))^\top$; restricting the sum to interior points isolates the bias induced at the two ends of the domain.
+where $m = (m(x_1), \dots, m(x_n))^\top$. Dropping the points near the two ends from the sum isolates the boundary bias.
 
 ## Confidence intervals
 
-For each point $x_i$, the nominal 95% pointwise confidence interval is $\hat{m}(x_i) \pm 1.96\,\mathrm{SE}(x_i)$, with $\mathrm{SE}(x_i) = \sqrt{X_i^\top V X_i}$, where $X_i^\top$ is the $i$-th row of $X$ and $V$ is the covariance matrix of the spline coefficients. Under independent errors, the standard Bayesian covariance estimator is
+At each point $x_i$, the nominal 95% pointwise confidence interval is $\hat{m}(x_i) \pm 1.96\,\mathrm{SE}(x_i)$, with $\mathrm{SE}(x_i) = \sqrt{X_i^\top V X_i}$, where $X_i^\top$ is the $i$-th row of $X$ and $V$ is the covariance matrix of the spline coefficients. Under independent errors, the standard Bayesian covariance estimator is
 
 $$
 V_{\mathrm{std}} = \hat{\sigma}^2 (X^\top X + \lambda S)^{-1},
@@ -201,46 +201,47 @@ V_{\mathrm{std}} = \hat{\sigma}^2 (X^\top X + \lambda S)^{-1},
 \hat{\sigma}^2 = \frac{\sum_{i=1}^{n} \bigl(y_i - \hat{m}(x_i)\bigr)^2}{n - \mathrm{edf}}.
 $$
 
-When the errors are dependent, $V_{\mathrm{std}}$ is not appropriate because it ignores the off-diagonal covariances in $\Sigma$. We therefore also use the dependence-aware neighbourhood covariance estimator of @wood2024 returned by `mgcv` under `method = "NCV"`. For each method, we evaluate this second covariance matrix at the same selected smoothing parameter $\lambda$ using a fixed radius $h = 24$ (@sec-coverage), so that the comparison isolates the effect of the covariance estimator from the choice of $\lambda$.
+When the errors are correlated, $V_{\mathrm{std}}$ is no longer valid because it ignores the off-diagonal terms of $\Sigma$. We therefore also compute the neighbourhood covariance estimator of @wood2024 returned by `mgcv` with `method = "NCV"`. For each method, we evaluate this second covariance at the same selected $\lambda$ using a fixed radius $h = 24$ (@sec-coverage), so that we can separate the effect of the covariance estimator from that of $\lambda$.
 
 # Simulation design {#sec-design}
 
 ## Data generation {.unnumbered}
 
-- **Grid:** $n = 400$ equally spaced observations $x_i = (i - 1)/(n - 1)$ on $[0, 1]$.
-- **Target functions:** two smooth curves with distinct geometries:
+We generate $n = 400$ equally spaced points $x_i = (i - 1)/(n - 1)$ on $[0, 1]$ and consider two smooth target functions with different shapes: a damped oscillation whose largest peak is near $x = 0.11$,
 
-  $$
-    m_1(x) = 2.5 \sin(4\pi x)\, e^{-2x} \quad (\text{smooth oscillation, largest peak near } x = 0.11),
-  $$
+$$
+m_1(x) = 2.5 \sin(4\pi x)\, e^{-2x},
+$$
 
-  ```{=latex}
-  \[
-  \resizebox{\linewidth}{!}{$\displaystyle m_2(x) = \sin(2\pi x) + 1.5 \exp\!\bigl(-100(x - 0.6)^2\bigr) \quad (\text{smooth wave with a narrow interior peak at } x = 0.6).$}
-  \]
-  ```
-- **Error processes:** stationary Gaussian $\mathrm{ARMA}(p, q)$ processes generated as
+and a smooth wave with a narrow interior peak at $x = 0.6$,
 
-  $$
-    \varepsilon_t = \sum_{j=1}^{p} \phi_j \varepsilon_{t-j} + \eta_t + \sum_{\ell=1}^{q} \theta_\ell \eta_{t-\ell},
-    \qquad
-    \eta_t \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma_\eta^2).
-  $$
+$$
+m_2(x) = \sin(2\pi x) + 1.5 \exp\!\bigl(-100(x - 0.6)^2\bigr).
+$$
 
-  We evaluate nine scenarios: i.i.d. white noise; $\mathrm{AR}(1)$ with $\phi \in \{0.3, 0.6, 0.85, -0.5\}$; $\mathrm{MA}(1)$ with $\theta = 0.8$; $\mathrm{MA}(6)$ with $\theta = (0.8, 0.65, 0.5, 0.35, 0.2, 0.1)$; and the two additional processes $\mathrm{AR}(2)$ with $\phi = (0.5, 0.3)$ and $\mathrm{ARMA}(1,1)$ with $\phi = 0.6, \theta = 0.4$. In every scenario, the innovation variance $\sigma_\eta^2$ is rescaled so that the marginal standard deviation equals $\sigma = 0.6$, keeping all scenarios directly comparable.
-- **Monte Carlo protocol:** $B = 200$ replicates per scenario, with a burn-in of $500$ observations discarded before retaining the $n = 400$ errors.
+The errors follow stationary Gaussian $\mathrm{ARMA}(p, q)$ processes,
+
+$$
+\varepsilon_t = \sum_{j=1}^{p} \phi_j \varepsilon_{t-j} + \eta_t + \sum_{\ell=1}^{q} \theta_\ell \eta_{t-\ell},
+\qquad
+\eta_t \stackrel{\text{i.i.d.}}{\sim} \mathcal{N}(0, \sigma_\eta^2).
+$$
+
+We test nine scenarios: i.i.d. white noise; $\mathrm{AR}(1)$ with $\phi \in \{0.3, 0.6, 0.85, -0.5\}$; $\mathrm{MA}(1)$ with $\theta = 0.8$; $\mathrm{MA}(6)$ with $\theta = (0.8, 0.65, 0.5, 0.35, 0.2, 0.1)$; $\mathrm{AR}(2)$ with $\phi = (0.5, 0.3)$; and $\mathrm{ARMA}(1,1)$ with $\phi = 0.6, \theta = 0.4$. In every scenario, we rescale the innovation variance $\sigma_\eta^2$ so that the marginal standard deviation of $\varepsilon_t$ is always $\sigma = 0.6$. For each combination of function and error process we run $B = 200$ Monte Carlo replicates, discarding a burn-in of $500$ observations before keeping the $n = 400$ errors.
 
 ## Evaluation measures {.unnumbered}
 
-- **Integrated squared error (ISE):** $\ISE = \frac{1}{n} \sum_{i=1}^{n} \bigl(\hat{m}(x_i) - m(x_i)\bigr)^2$, evaluated primarily via the ratio $\ISE / \ISE_{\mathrm{oracle}}$ relative to the per-replicate oracle minimiser $\lamor$. Because these ratios are strongly right-skewed, we report the arithmetic mean as the primary risk measure and show the median and the interquartile range (IQR) in the boxplots, explicitly indicating the statistic used in each table and figure.
-- **Effective degrees of freedom (EDF):** $\mathrm{edf} = \mathrm{tr}(H_{\lambda})$, measuring the effective complexity of the fitted curve on a scale up to $40$ (the basis dimension $k = 40$).
-- **Empirical pointwise coverage (nominal 95%):** in each replicate $b$, we compute the fraction of grid points whose interval contains the true curve, and then average over the $B = 200$ replicates:
+We measure estimation error with the integrated squared error, $\ISE = \frac{1}{n} \sum_{i=1}^{n} \bigl(\hat{m}(x_i) - m(x_i)\bigr)^2$, and mainly compare methods through the ratio $\ISE / \ISE_{\mathrm{oracle}}$ relative to the per-replicate oracle $\lamor$. Because these ratios are right-skewed, we use the arithmetic mean as our main summary and show the median and interquartile range (IQR) in the boxplots, stating which statistic is reported in each table and figure.
 
-  $$
-  \mathrm{cov}^{(b)} = \frac{1}{n} \sum_{i=1}^{n} \mathbf{1}\!\left\{\left|m(x_i) - \hat{m}^{(b)}(x_i)\right| \le 1.96\,\mathrm{SE}^{(b)}(x_i)\right\},
-  \qquad
-  \overline{\mathrm{cov}} = \frac{1}{B} \sum_{b=1}^{B} \mathrm{cov}^{(b)}.
-  $$
+We also track the effective degrees of freedom, $\mathrm{edf} = \mathrm{tr}(H_{\lambda})$, which measures how flexible the fitted spline is on a scale up to the basis dimension $k = 40$.
+
+Finally, we compute the empirical pointwise coverage of the nominal 95% intervals: in each replicate $b$, we take the fraction of grid points where the interval covers the true curve, and average over the $B = 200$ replicates:
+
+$$
+\mathrm{cov}^{(b)} = \frac{1}{n} \sum_{i=1}^{n} \mathbf{1}\!\left\{\left|m(x_i) - \hat{m}^{(b)}(x_i)\right| \le 1.96\,\mathrm{SE}^{(b)}(x_i)\right\},
+\qquad
+\overline{\mathrm{cov}} = \frac{1}{B} \sum_{b=1}^{B} \mathrm{cov}^{(b)}.
+$$
 
 # Results {#sec-results}
 
@@ -314,7 +315,7 @@ fig_best(res, best)
 
 *The advantage of NCV is not always large.* Under dependence, its reduction in mean ISE exceeds that of buffered CV by 14 to 23 percentage points on $m_1$ and by 3 to 8 on $m_2$. The difference from block CV is between 2 and 12 points: for $\phi=0.85$ on $m_1$, for example, NCV gives $-52\%$ and block CV $-48\%$. The intervals in @tbl-best refer to comparisons with GCV, so they do not test these differences. NCV was tried with six parameter values and the other families with five, because it also includes $h=1$, the smallest possible gap. Without $h=1$, NCV would still have the lowest mean error in all 18 settings (Tables [-@tbl-change1] and [-@tbl-change2]).
 
-*Buffered CV depends strongly on the function.* On $m_2$ it is comparable to block CV or better in most settings. On $m_1$ it is clearly worse, and with independent errors its best member increases the error by 27%. One reason is that every buffered configuration predicts blocks of 40 points and omits at least 44 points per fit. When the dependence is short, $m_1$ favours smaller gaps: with independent errors, block CV increases the error by 6% with $b=10$ and by 42% with $b=40$ (@tbl-change1).
+*Buffered CV depends strongly on the function.* On $m_2$ it is comparable to block CV or better in most settings. On $m_1$ it is clearly worse, and with independent errors its best member increases the error by 27%. One reason is that every buffered configuration predicts blocks of 40 points and omits at least 42 points per fit. When the dependence is short, $m_1$ favours smaller gaps: with independent errors, block CV increases the error by 6% with $b=10$ and by 42% with $b=40$ (@tbl-change1).
 
 *With independent errors, NCV does not lose accuracy if the radius is well chosen.* In this case there is no dependence to correct, and the question is whether the modified methods make the estimate worse than GCV. The best NCV configuration matches GCV on $m_1$ and is 5% better on $m_2$. 
 
