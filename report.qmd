@@ -169,7 +169,7 @@ Thus GCV serves as a fast approximation to LOOCV that uses the average leverage.
 
 ## Exact evaluation without refitting {#sec-exact}
 
-For a linear smoother $\hat{m}_{\lambda} = H_{\lambda} y$, the classic LOOCV shortcut avoids $n$ separate fits by dividing each residual by $1 - (H_{\lambda})_{ii}$. The exact same block-deletion algebra applies when an entire index set $a_k$ is omitted from the fit [see @wood2024, for the general penalised-regression formulation]: the vector of leave-out prediction errors on $a_k$ is
+For a linear smoother $\hat{m}_{\lambda} = H_{\lambda} y$, the classic LOOCV shortcut avoids $n$ separate fits by dividing each residual by $1 - (H_{\lambda})_{ii}$ [@craven1979]. The same block-deletion identity, derived via the Sherman-Morrison-Woodbury formula [see @cook1982, for linear regression; @wood2024, for penalised regression and NCV], gives the vector of leave-out prediction errors when an entire index set $a_k$ is omitted from the fit:
 
 $$
 e_{a_k} = \bigl(I - H_{\lambda, a_k a_k}\bigr)^{-1} \bigl(y - H_{\lambda} y\bigr)_{a_k},
@@ -181,7 +181,7 @@ $$
 \mathrm{CV}(\lambda) = \frac{1}{n} \|G_{\lambda} y\|_2^2.
 $$
 
-Because $G_{\lambda}$ depends only on the design $x$, the scheme, and $\lambda$---and not on the data $y$---it can be computed once per value of $\lambda$ on a grid of $\log\lambda \in [-8, 22]$ (step $0.25$) and applied to all $3{,}600$ simulated series simultaneously via a single matrix product. This is how we detect non-global minima in @tbl-minima. The curves in @fig-criteria are computed in the same way, on a finer grid ($\log\lambda \in [-2.3, 16]$, step $0.1$).
+Because $G_{\lambda}$ depends only on the design $x$, the scheme, and $\lambda$, and not on the data $y$, it can be computed once per value of $\lambda$ on a grid of $\log\lambda \in [-8, 22]$ (step $0.25$) and applied to all $3{,}600$ simulated series simultaneously via a single matrix product. This is how we detect non-global minima in @tbl-minima. The curves in @fig-criteria are computed in the same way, on a finer grid ($\log\lambda \in [-2.3, 16]$, step $0.1$).
 
 For the boundary diagnostic in @sec-discussion (i.i.d. errors, $\Sigma = \sigma^2 I$, and NCV with $h = 24$), the same matrix gives the exact expected criterion without Monte Carlo error,
 
