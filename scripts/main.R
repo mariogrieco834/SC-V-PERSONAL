@@ -307,7 +307,7 @@ best_of_family <- function(summ) {
   out
 }
 
-RUN_MAIN   <- TRUE    # simulation, about 40 min on 7 cores
+RUN_MAIN   <- TRUE    # simulation
 RUN_REPORT <- TRUE    # csv files, tables and figures
 
 # only when run with Rscript, not with source()

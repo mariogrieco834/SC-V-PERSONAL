@@ -85,7 +85,7 @@ table_dependence <- function(best) {
     rho <- ARMAacf(ar = c(p$ar, 0), ma = c(p$ma, 0), lag.max = 1000)[-1]
     b1 <- ncv$par[ncv$fun == "m1" & ncv$scen == sc]
     b2 <- ncv$par[ncv$fun == "m2" & ncv$scen == sc]
-
+    
     cells <- c(p$label, max(0, which(abs(rho) >= 0.05)))
     for (h in hs) {
       R <- sum(rho[(h + 1):1000])
@@ -100,6 +100,62 @@ table_dependence <- function(best) {
   write_tex(rows, "tab_dependence")
 }
 
+# Behaviour of GCV: lambda / oracle, edf, ISE and ISE / oracle ISE
+table_gcv <- function(summ) {
+  gcv <- summ[summ$method == "GCV", ]
+  rows <- c()
+  for (sc in names(SCEN)) {
+    cells <- SCEN[[sc]]$label
+    for (fn in names(FUNS)) {
+      s <- gcv[gcv$fun == fn & gcv$scen == sc, ]
+      if (fn == "m2") cells <- c(cells, "")    # empty column between m1 and m2
+      cells <- c(cells, sprintf("$%.2f$", s$dlog10), sprintf("%.1f", s$edf),
+                 sprintf("%.3f", s$ise_mean), sprintf("%.2f", s$ratio_or_mean))
+    }
+    rows <- c(rows, tex_row(cells))
+  }
+  write_tex(rows, "tab_gcv")
+}
+
+# Coverage and mean standard error for GCV and NCV (h = 24):
+# first with independent errors, then with the neighbourhood covariance
+table_coverage <- function(summ) {
+  rows <- c()
+  for (fn in names(FUNS)) {
+    title <- if (fn == "m1") "$m_1$" else "$m_2$"
+    rows <- c(rows, sprintf("\\multicolumn{9}{l}{\\textit{%s}} \\\\", title))
+    for (sc in names(SCEN)) {
+      s <- summ[summ$fun == fn & summ$scen == sc, ]
+      g <- s[s$method == "GCV", ]
+      v <- s[s$method == "NCV_h24", ]
+      values <- c(g$cov_std, g$se_std, v$cov_std, v$se_std,
+                  g$cov_wood, g$se_wood, v$cov_wood, v$se_wood)
+      rows <- c(rows, tex_row(c(SCEN[[sc]]$label, sprintf("%.2f", values))))
+    }
+  }
+  write_tex(rows, "tab_coverage")
+}
+
+# Best radius of NCV against fixed choices: change in ISE with respect to GCV (%)
+table_rules <- function(summ, best) {
+  fixed <- c("NCV_h12", "NCV_h24", "BLK_K20", "BUF_h6")    # BLK_K20 is b = 20
+  rows <- c()
+  for (fn in names(FUNS)) {
+    title <- if (fn == "m1") "$m_1$" else "$m_2$"
+    rows <- c(rows, sprintf("\\multicolumn{6}{l}{\\textit{%s}} \\\\", title))
+    for (sc in names(SCEN)) {
+      s <- summ[summ$fun == fn & summ$scen == sc, ]
+      b <- best[best$fun == fn & best$scen == sc & best$family == "NCV", ]
+      cells <- c(SCEN[[sc]]$label, sprintf("$%+.0f$ (%g)", round(b$chg) + 0, b$par))
+      for (m in fixed) {
+        cells <- c(cells, sprintf("$%+.0f$", round(s$chg[s$method == m]) + 0))
+      }
+      rows <- c(rows, tex_row(cells))
+    }
+  }
+  write_tex(rows, "tab_rules")
+}
+
 make_tables <- function(summ, best) {
   table_best(summ, best)
   for (fn in names(FUNS)) {
@@ -107,4 +163,7 @@ make_tables <- function(summ, best) {
     table_all(summ, fn)
   }
   table_dependence(best)
+  table_gcv(summ)
+  table_coverage(summ)
+  table_rules(summ, best)
 }
