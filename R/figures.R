@@ -41,6 +41,13 @@ add_gap <- function(summ) {
   s$scen <- scen_lab(s$scen)
   s$fun<-fun_lab(s$fun)
   s}
+# Fig 1: the true functions
+fig_functions <- function() {
+  x <- seq(0, 1, length.out = 400)
+  d <- data.frame(x =  x, y =  c(FUNS$m1(x), FUNS$m2(x)),
+                  fun = rep(fun_lab(c("m1", "m2")),  each = 400))
+  ggplot(d, aes(x, y)) + geom_line() + facet_wrap(~  fun) + labs(y = "m(x)")
+}
 
 # Fig 2: GCV and NCV on three data sets (m1)
 fig_example <- function(best) {
@@ -210,6 +217,7 @@ save_fig <- function(name, p, w, h) {
   ggsave(file.path(CFG$fig_dir, paste0(name, ".png")), p, width = w, height = h)
 }
 save_all_figures <- function(res, summ, best) {
+  save_fig("fig01_functions", fig_functions(), 7, 3)
   save_fig("fig02_example", fig_example(best), 7, 3)
   save_fig("fig03_lambda", fig_lambda(res, best), 8, 6)
   save_fig("fig06_tradeoff", fig_tradeoff(summ), 7, 9)
